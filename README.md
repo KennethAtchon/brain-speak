@@ -24,7 +24,7 @@ Most "make Claude talk" tools read every reply aloud. Brain Speak is built for r
 Requires macOS 14+ and the Swift toolchain (Xcode or Command Line Tools). The engine is plain Python 3 (stdlib only).
 
 ```bash
-git clone https://github.com/<you>/brain-speak && cd brain-speak
+git clone https://github.com/KennethAtchon/brain-speak && cd brain-speak
 pip install mlx-audio            # optional: Kokoro voice (Apple Silicon); otherwise macOS `say` is used
 scripts/install.sh               # builds ~/Applications/Brain Speak.app and starts it at login
 bin/brain-speak say "Hello from Brain Speak"
