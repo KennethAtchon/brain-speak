@@ -1,0 +1,10 @@
+{
+  "name": "brain-speak",
+  "description": "Make your terminal talk to you: local text-to-speech for Claude Code. Claude says short spoken updates out loud (Kokoro voice on Apple Silicon, macOS say fallback), one voice shared across all your agent tabs, with a menu-bar app for replay, pause and per-tab mute.",
+  "version": "0.1.0",
+  "author": { "name": "Kenneth Atchon", "url": "https://github.com/KennethAtchon" },
+  "homepage": "https://github.com/KennethAtchon/brain-speak",
+  "repository": "https://github.com/KennethAtchon/brain-speak",
+  "license": "MIT",
+  "keywords": ["text-to-speech", "tts", "voice", "speak", "talk", "terminal", "audio", "notifications", "kokoro", "macos", "mcp", "accessibility"]
+}

@@ -1,0 +1,11 @@
+{
+  "description": "Label each session's terminal tab for the Brain Speak menu bar and tell Claude to use the speak tool",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/brain-speak\" register --event session --remind", "timeout": 10 }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/brain-speak\" register --event prompt --remind", "timeout": 10 }] }
+    ]
+  }
+}

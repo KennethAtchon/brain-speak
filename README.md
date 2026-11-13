@@ -1,10 +1,17 @@
-# Brain Speak
+# Brain Speak: make your terminal talk to you
 
-**One local voice for many AI coding agents.** Run Claude Code, Codex and OpenCode in five terminal tabs at
-once; they take turns talking to you through one speaker, and a menu-bar popover shows who is speaking, what
-they said, and lets you replay, pause, mute or jump to any tab.
+**Text-to-speech for Claude Code, Codex and OpenCode on macOS.** Your AI coding agent says short updates out
+loud ("the build passed", "I need your answer on the schema") in a natural local voice, so you can look away
+from the terminal. Run five agent tabs at once and they take turns through one speaker. A menu-bar popover
+shows who is speaking and what they said, and lets you replay, pause, mute or jump to any tab.
 
-![Brain Speak popover](docs/screenshot.png)
+Free and local: Kokoro-82M neural voice on Apple Silicon (macOS `say` as fallback), no API keys, no cloud.
+
+```
+/plugin install brain-speak --marketplace KennethAtchon/brain-speak
+```
+
+![Brain Speak popover: now playing, recent replays, agent tabs](docs/screenshot.png)
 
 Most "make Claude talk" tools read every reply aloud. Brain Speak is built for running several agents at once:
 
@@ -21,7 +28,16 @@ Most "make Claude talk" tools read every reply aloud. Brain Speak is built for r
 
 ## Install
 
-Requires macOS 14+ and the Swift toolchain (Xcode or Command Line Tools). The engine is plain Python 3 (stdlib only).
+**Claude Code, one step** (adds the `speak` MCP tool, the session hook and a `talk-to-me` skill):
+
+```
+/plugin install brain-speak --marketplace KennethAtchon/brain-speak
+```
+
+or from a shell: `claude plugin marketplace add KennethAtchon/brain-speak && claude plugin install brain-speak@brain-speak`.
+Claude can talk right away (through `afplay`); the menu-bar app below adds replay, pause and per-tab mute.
+
+**Menu-bar app and Kokoro voice** (macOS 14+, Swift toolchain from Xcode or Command Line Tools; the engine is plain Python 3):
 
 ```bash
 git clone https://github.com/KennethAtchon/brain-speak && cd brain-speak
@@ -36,7 +52,7 @@ non-default Hugging Face cache). The voice list in the popover comes from the Ko
 
 ## Connect your agents
 
-**Claude Code**: add the MCP server and the session hook (the hook labels the tab with its folder and title):
+**Claude Code** (if you did not use the plugin): add the MCP server and the session hook (the hook labels the tab with its folder and title):
 
 ```bash
 claude mcp add brain-speak -- /path/to/brain-speak/bin/brain-speak mcp
@@ -65,6 +81,32 @@ or "voice on" as a prompt mutes or unmutes that tab.
 ```
 
 **Anything else** can shell out: `brain-speak say "text" --session-id <id> --background`.
+
+## FAQ
+
+**How do I make my terminal talk to me?** Install Brain Speak (above). Your agent calls its `speak` tool and
+you hear the update through your speakers. From any script: `bin/brain-speak say "Deploy finished"`.
+
+**Can Claude Code read its responses out loud?** Yes. Claude Code's built-in `/voice` is speech-to-text (you
+talk, it types). Brain Speak is the other direction: Claude talks back. It speaks a short spoken version
+chosen by the model, not the whole reply with code and markdown.
+
+**How do I get a voice notification when Claude Code (or Codex) finishes?** The plugin's hook tells Claude to
+speak when it finishes something meaningful, fails, or needs your input. You hear it even when another app is in front.
+
+**Does it work with several agents at once?** That is what it is for. Updates take turns through one voice;
+an update that arrives while another is playing is dropped and counted ("1 skipped while busy"), so stale
+progress never piles up. Each tab can be muted on its own.
+
+**Is it free? Does it send my code anywhere?** Free and MIT-licensed. Speech is generated on your Mac
+(Kokoro through MLX-Audio, or macOS `say`). Nothing is sent to a server.
+
+**Which voices?** All Kokoro voices in your local model (American and British English and more), picked in
+the menu bar. Playback speed 0.8× to 2×.
+
+**Linux or Windows?** The engine is portable Python; the menu-bar app and the defaults (`say`, `afplay`) are macOS only for now.
+
+**How do I stop it?** Say "quiet this session" in the chat, flip the tab's switch in the menu bar, or press Mute all.
 
 ## How it works
 

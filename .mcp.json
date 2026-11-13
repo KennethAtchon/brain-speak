@@ -1,0 +1,6 @@
+{
+  "brain-speak": {
+    "command": "${CLAUDE_PLUGIN_ROOT}/bin/brain-speak",
+    "args": ["mcp"]
+  }
+}

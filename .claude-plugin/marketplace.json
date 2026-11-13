@@ -1,0 +1,15 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "brain-speak",
+  "description": "Brain Speak: make your terminal talk to you (local text-to-speech for AI coding agents)",
+  "owner": { "name": "Kenneth Atchon", "url": "https://github.com/KennethAtchon" },
+  "plugins": [
+    {
+      "name": "brain-speak",
+      "description": "Make your terminal talk to you: Claude speaks short updates aloud with a local Kokoro voice; one voice shared across agent tabs, replay and per-tab mute from the macOS menu bar.",
+      "category": "productivity",
+      "source": "./",
+      "homepage": "https://github.com/KennethAtchon/brain-speak"
+    }
+  ]
+}
