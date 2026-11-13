@@ -1,0 +1,169 @@
+"""One speaker for many agents. The rules users rely on:
+
+- One utterance at a time. Speech that arrives while another plays is dropped, not queued
+  (a queue of stale progress updates is worse than silence); the session's skipped list records it.
+- A quiet session never speaks; muting a session mid-sentence stops it.
+- The same text from the same session within DUPLICATE_SECONDS is spoken once.
+- Every utterance is saved as a WAV; the last three stay for replay.
+- When the menu-bar app is running it plays the audio (pause, seek, speed); otherwise afplay does.
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import os
+import shutil
+import signal
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+from . import state, tts
+
+POLL_SECONDS = 0.2
+DUPLICATE_SECONDS = 300
+HANDOFF_SECONDS = 3  # the app must pick a request up this fast, or afplay plays it
+MIN_LIMIT_SECONDS = 120
+MAX_LIMIT_SECONDS = 20 * 60
+SPOKEN_WORDS_PER_SECOND = 2.2
+
+
+def time_limit(text: str, seconds: float = 0) -> float:
+    """Kill runaway playback, not long answers: the cap follows the text's own length and the audio's."""
+    words = len(text.split())
+    return min(MAX_LIMIT_SECONDS, max(MIN_LIMIT_SECONDS, words / SPOKEN_WORDS_PER_SECOND * 1.5 + 30, seconds * 1.5 + 30))
+
+
+def speak(text: str, session_id: str | None = None, *, voice: str | None = None, backend: str = "auto") -> dict:
+    text = " ".join(text.split())
+    if not text:
+        return {"status": "failed", "reason": "empty-text"}
+    folder = state.home()
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "playback.lock").open("a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            state.record_skipped(session_id, text)
+            return {"status": "suppressed", "reason": "speech-busy"}
+        allowed, reason = state.speech_status(session_id)
+        if not allowed:
+            return {"status": "suppressed", "reason": reason}
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        last_path = state.state_path("utterances", session_id or "anonymous")
+        last = state.read_state(last_path)
+        if last.get("digest") == digest and time.time() - last.get("at", 0) < DUPLICATE_SECONDS:
+            return {"status": "suppressed", "reason": "duplicate-update"}
+        state.write_state(last_path, {"digest": digest, "at": time.time()})
+
+        settings = state.settings()
+        item_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        wav = state.recent_folder() / f"{item_id}.wav"
+        used = tts.synthesize(text, wav, voice or settings["voice"], backend)
+        info = state.session(session_id)
+        item = {
+            "id": item_id, "text": text, "wav": str(wav), "session_id": session_id, "backend": used,
+            "voice": voice or settings["voice"], "agent": info.get("agent", ""), "title": info.get("title", ""),
+            "cwd": info.get("cwd", ""), "tty": info.get("tty", ""), "created_at": time.time(), "duration": tts.duration(wav),
+        }
+        state.write_state(state.recent_folder() / f"{item_id}.json", item)
+        state.prune_recent()
+        if session_id:
+            state.update_session(session_id, last_spoken_at=time.time())
+        limit = time_limit(text, item["duration"])
+        result = hand_to_app(item, limit) if state.app_alive() else None
+        if result is None:
+            result = play_with_afplay(item, limit)
+        return result | {"id": item_id, "backend": used}
+
+
+def hand_to_app(item: dict, limit: float) -> dict | None:
+    """Give the utterance to the menu-bar app and wait until it finishes, stops or replaces it."""
+    request = state.home() / "requests" / f"{item['id']}.json"
+    state.write_state(request, item)
+    handed = time.monotonic()
+    started = None
+    while True:
+        time.sleep(POLL_SECONDS)
+        playback = state.read_state(state.home() / "playback.json")
+        if request.exists():
+            if time.monotonic() - handed > HANDOFF_SECONDS:
+                request.unlink(missing_ok=True)
+                return None  # the app is not listening; afplay plays it instead
+            continue
+        started = started or time.monotonic()
+        if playback.get("id") == item["id"]:
+            if playback.get("status") in {"finished", "stopped"}:
+                return {"status": "completed" if playback["status"] == "finished" else "cancelled", "player": "app"}
+            if playback.get("status") == "paused":
+                started += POLL_SECONDS  # paused time does not count against the limit
+        elif time.monotonic() - started > 2:
+            return {"status": "cancelled", "reason": "replaced", "player": "app"}
+        if not state.app_alive():
+            return {"status": "cancelled", "reason": "app-quit", "player": "app"}
+        if time.monotonic() - started > limit:
+            return {"status": "cancelled", "reason": "speech-time-limit", "player": "app"}
+
+
+def play_with_afplay(item: dict, limit: float) -> dict:
+    afplay = shutil.which("afplay")
+    if afplay is None:
+        return {"status": "failed", "reason": "no-player"}
+    speed = float(state.settings().get("speed") or 1.0)
+    process = subprocess.Popen([afplay, "-r", str(speed), item["wav"]], start_new_session=True)
+    playback_path = state.home() / "playback.json"
+    started, paused, paused_at = time.monotonic(), False, 0.0
+    try:
+        while process.poll() is None:
+            wanted = bool(state.read_state(state.home() / "control.json").get("paused"))
+            if wanted != paused:
+                os.killpg(process.pid, signal.SIGSTOP if wanted else signal.SIGCONT)
+                if wanted:
+                    paused_at = time.monotonic()
+                else:
+                    started += time.monotonic() - paused_at
+                paused = wanted
+            state.write_state(playback_path, {"id": item["id"], "session_id": item.get("session_id"), "status": "paused" if paused else "playing",
+                                              "player": "afplay", "duration": item["duration"], "updated_at": time.time()})
+            allowed, reason = state.speech_status(item.get("session_id"))
+            if not allowed or (not paused and time.monotonic() - started > limit):
+                return {"status": "cancelled", "reason": reason if not allowed else "speech-time-limit", "player": "afplay"}
+            time.sleep(POLL_SECONDS)
+        return {"status": "completed" if process.returncode == 0 else "failed", "player": "afplay"}
+    finally:
+        if paused and process.poll() is None:
+            os.killpg(process.pid, signal.SIGCONT)
+        stop(process)
+        state.write_state(playback_path, {"id": item["id"], "session_id": item.get("session_id"), "status": "finished", "player": "afplay", "updated_at": time.time()})
+
+
+def stop(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=1)
+    except ProcessLookupError:
+        pass
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=1)
+
+
+def render(text: str, output: Path, *, voice: str | None = None, backend: str = "auto") -> str:
+    """Write speech to a file and play it nowhere (.wav, or .m4a/.mp4 through afconvert)."""
+    output = output.expanduser()
+    if output.suffix.lower() == ".wav":
+        return tts.synthesize(text, output, voice or state.settings()["voice"], backend)
+    staging = output.with_suffix(".staging.wav")
+    try:
+        used = tts.synthesize(text, staging, voice or state.settings()["voice"], backend)
+        file_format = {".mp4": "mp4f", ".m4a": "m4af"}.get(output.suffix.lower())
+        if file_format is None:
+            raise ValueError("output must be .wav, .m4a or .mp4")
+        output.unlink(missing_ok=True)
+        subprocess.run(["afconvert", "-f", file_format, "-d", "aac", str(staging), "-o", str(output)], check=True, capture_output=True)
+        return used
+    finally:
+        staging.unlink(missing_ok=True)

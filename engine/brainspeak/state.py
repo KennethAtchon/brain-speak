@@ -1,0 +1,186 @@
+"""Shared state: one folder of small JSON files that the engine and the menu-bar app both read and write.
+
+Layout (default ~/Library/Application Support/Brain Speak/voice, override with BRAIN_SPEAK_HOME):
+  sessions/<sha256(id)>.json  one agent session: tab (pid, tty), agent, folder, title, quiet, skipped updates
+  control.json                global pause, written by the app
+  settings.json               voice and speed, written by the app
+  playback.json               what is playing now, written by whoever plays
+  app.json                    the app's heartbeat; when fresh, the app plays and the engine hands over
+  requests/<id>.json          an utterance handed to the app to play
+  recent/<id>.json + .wav     the last RECENT_KEEP utterances, for replay
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+RECENT_KEEP = 3
+SKIPPED_KEEP = 5
+APP_HEARTBEAT_SECONDS = 5
+AGENT_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "opencode.exe": "OpenCode"}
+TITLE_TAIL_BYTES = 2_000_000  # Claude appends its tab title ("ai-title") to the transcript; read only the tail
+
+
+def home() -> Path:
+    configured = os.environ.get("BRAIN_SPEAK_HOME")
+    return Path(configured).expanduser() if configured else Path.home() / "Library/Application Support/Brain Speak/voice"
+
+
+def config() -> dict:
+    """Per-machine engine settings (TTS python, model cache); install.sh writes it next to the state folder."""
+    return read_state(home().parent / "config.json")
+
+
+def state_path(group: str, key: str) -> Path:
+    return home() / group / (hashlib.sha256(key.encode()).hexdigest() + ".json")
+
+
+def read_state(path: Path) -> dict:
+    try:
+        result = json.loads(path.read_text())
+        return result if isinstance(result, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, suffix=".tmp") as out:
+        temporary = Path(out.name)
+        json.dump(value, out)
+    try:
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def settings() -> dict:
+    return {"voice": "af_heart", "speed": 1.0} | read_state(home() / "settings.json")
+
+
+def caller_session_id() -> str | None:
+    for key in ("BRAIN_SPEAK_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_SESSION_ID"):
+        if os.environ.get(key):
+            return os.environ[key]
+    return None
+
+
+def agent_process(pid: int | None = None) -> dict:
+    """Walk up to the agent CLI that owns this call, so the app can tell terminal tabs apart."""
+    pid = pid or os.getppid()
+    for _ in range(12):
+        if pid <= 1:
+            break
+        try:
+            fields = subprocess.run(["ps", "-o", "ppid=,tty=,command=", "-p", str(pid)], capture_output=True, text=True, timeout=2).stdout.split(None, 2)
+        except (OSError, subprocess.SubprocessError):
+            break
+        if len(fields) < 3:
+            break
+        for word in fields[2].split()[:3]:
+            name = Path(word).name.lower()
+            if name in AGENT_NAMES:
+                return {"pid": pid, "tty": "" if fields[1] == "??" else fields[1], "agent": AGENT_NAMES[name]}
+        pid = int(fields[0])
+    return {}
+
+
+def transcript_title(transcript: str | None) -> str | None:
+    try:
+        with open(transcript or "", "rb") as handle:
+            handle.seek(max(0, os.fstat(handle.fileno()).st_size - TITLE_TAIL_BYTES))
+            lines = handle.read().splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if b'"ai-title"' in line:
+            try:
+                return json.loads(line).get("aiTitle") or None
+            except ValueError:
+                continue
+    return None
+
+
+def remember_session(session_id: str, *, cwd: str | None = None, transcript: str | None = None,
+                     prompt: str | None = None, process: dict | None = None) -> dict:
+    """Record which tab a session lives in. A new session in the same agent process (/clear) keeps the tab's mute."""
+    path = state_path("sessions", session_id)
+    state = read_state(path)
+    process = agent_process() if process is None else process
+    update: dict = {"session_id": session_id, "seen_at": time.time(), **process}
+    if cwd or "cwd" not in state:
+        update["cwd"] = cwd or os.getcwd()
+    if transcript:
+        update["transcript"] = transcript
+    title = transcript_title(transcript or state.get("transcript"))
+    if title:
+        update["title"] = title
+    if prompt:
+        update["last_prompt"] = " ".join(prompt.split())[:160]
+    if "quiet" not in state and process.get("pid"):
+        siblings = [read_state(other) for other in path.parent.glob("*.json") if other != path]
+        siblings = [s for s in siblings if s.get("pid") == process["pid"] and s.get("tty") == process.get("tty") and "quiet" in s]
+        if siblings:
+            update["quiet"] = max(siblings, key=lambda s: s.get("seen_at", 0))["quiet"]
+    state |= update
+    write_state(path, state)
+    return state
+
+
+def session(session_id: str | None) -> dict:
+    return read_state(state_path("sessions", session_id)) if session_id else {}
+
+
+def update_session(session_id: str, **values) -> None:
+    path = state_path("sessions", session_id)
+    write_state(path, read_state(path) | {"session_id": session_id} | values)
+
+
+def speech_status(session_id: str | None) -> tuple[bool, str]:
+    if session(session_id).get("quiet"):
+        return False, "quiet-session"
+    return True, "allowed"
+
+
+def set_quiet(session_id: str, quiet: bool) -> None:
+    update_session(session_id, quiet=quiet)
+
+
+def record_skipped(session_id: str | None, text: str) -> None:
+    """Busy speech is dropped, not queued; the app shows the count and can speak the latest on a click."""
+    if not session_id:
+        return
+    skipped = session(session_id).get("skipped") or []
+    update_session(session_id, skipped=(skipped + [{"text": text, "at": time.time()}])[-SKIPPED_KEEP:])
+
+
+def app_alive() -> bool:
+    beat = read_state(home() / "app.json")
+    pid = beat.get("pid")
+    if not pid or time.time() - beat.get("at", 0) > APP_HEARTBEAT_SECONDS:
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def recent_folder() -> Path:
+    return home() / "recent"
+
+
+def recent_items() -> list[dict]:
+    items = [read_state(path) for path in recent_folder().glob("*.json")]
+    return sorted((item for item in items if item.get("id")), key=lambda item: item.get("created_at", 0), reverse=True)
+
+
+def prune_recent(keep: int = RECENT_KEEP) -> None:
+    for item in recent_items()[keep:]:
+        (recent_folder() / f"{item['id']}.json").unlink(missing_ok=True)
+        (recent_folder() / f"{item['id']}.wav").unlink(missing_ok=True)

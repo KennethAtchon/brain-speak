@@ -1,0 +1,144 @@
+"""brain-speak command line.
+
+  brain-speak say "text" [--session-id ID] [--voice af_heart] [--background] [--output file.m4a]
+  brain-speak register [--event session|prompt] < hook-payload.json   (Claude Code / Codex hook)
+  brain-speak quiet|unquiet --session-id ID
+  brain-speak voices | status
+  brain-speak mcp                                                      (stdio MCP server with a `speak` tool)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from . import speech, state, tts
+
+ENGINE_ROOT = Path(__file__).resolve().parents[1]
+
+
+def engine_command() -> list[str]:
+    return [sys.executable, "-m", "brainspeak"]
+
+
+def write_engine_info() -> None:
+    """Tell the app how to call the engine (it speaks a skipped update when its badge is clicked)."""
+    path = state.home() / "engine.json"
+    info = {"python": sys.executable, "pythonpath": str(ENGINE_ROOT)}
+    if state.read_state(path) != info:
+        state.write_state(path, info)
+
+
+def resolve_session(explicit: str | None) -> str | None:
+    """An explicit or environment session id; otherwise one per agent process, so tabs stay apart."""
+    session_id = explicit or state.caller_session_id()
+    if session_id:
+        state.remember_session(session_id)
+        return session_id
+    process = state.agent_process()
+    if process.get("pid"):
+        session_id = f"{process['agent'].lower()}-{process['pid']}"
+        state.remember_session(session_id, process=process)
+        return session_id
+    return None
+
+
+def background(arguments: list[str]) -> dict:
+    log = state.home() / "speak.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    environment = os.environ | {"PYTHONPATH": str(ENGINE_ROOT)}
+    with log.open("ab") as handle:
+        subprocess.Popen([*engine_command(), *arguments], stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
+                         start_new_session=True, env=environment)
+    return {"status": "started", "log": str(log)}
+
+
+def cmd_say(args: argparse.Namespace) -> dict:
+    text = " ".join(args.text or [])
+    if args.output:
+        return {"status": "completed", "backend": speech.render(text, Path(args.output), voice=args.voice, backend=args.tts), "output": args.output}
+    session_id = resolve_session(args.session_id)
+    allowed, reason = state.speech_status(session_id)
+    if not allowed:
+        return {"status": "suppressed", "reason": reason}
+    if args.background:
+        forward = ["say", text, "--tts", args.tts] + (["--session-id", session_id] if session_id else []) + (["--voice", args.voice] if args.voice else [])
+        return background(forward)
+    return speech.speak(text, session_id, voice=args.voice, backend=args.tts)
+
+
+QUIET_PROMPTS = {"quiet this session", "mute this session"}
+LOUD_PROMPTS = {"voice on", "resume speech", "unmute this session"}
+
+
+def cmd_register(args: argparse.Namespace) -> dict:
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        return {}
+    session_id = str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
+    if not session_id:
+        return {}
+    prompt = payload.get("prompt") if args.event == "prompt" else None
+    state.remember_session(session_id, cwd=payload.get("cwd"), transcript=payload.get("transcript_path"), prompt=prompt)
+    spoken = str(prompt or "").strip().lower().rstrip(".!")
+    if spoken in QUIET_PROMPTS | LOUD_PROMPTS:
+        state.set_quiet(session_id, spoken in QUIET_PROMPTS)
+    if not args.remind or args.event not in {"session", "prompt"}:
+        return {}
+    quiet = state.session(session_id).get("quiet")
+    note = (f"Brain Speak: call the `speak` tool with a short spoken version of meaningful replies and progress "
+            f"(session_id {session_id}). Do not retry busy or duplicate suppression."
+            + (" This session is quiet; do not speak." if quiet else ""))
+    event = "SessionStart" if args.event == "session" else "UserPromptSubmit"
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}}
+
+
+def cmd_status(_: argparse.Namespace) -> dict:
+    return {"home": str(state.home()), "app_running": state.app_alive(), "settings": state.settings(),
+            "kokoro_python": tts.kokoro_python(), "voices": len(tts.voices()),
+            "recent": [{"text": item["text"][:80], "duration": round(item.get("duration", 0), 1)} for item in state.recent_items()]}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="brain-speak", description="One local voice for many AI coding agents.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    say = sub.add_parser("say", help="speak text (or write it to --output)")
+    say.add_argument("text", nargs="*")
+    say.add_argument("--text", dest="text_flag")
+    say.add_argument("--session-id")
+    say.add_argument("--voice")
+    say.add_argument("--tts", choices=("auto", "kokoro", "say"), default="auto")
+    say.add_argument("--background", action="store_true", help="return at once; speech plays in a detached process")
+    say.add_argument("--output", help="write .wav/.m4a/.mp4 and play nothing")
+    register = sub.add_parser("register", help="hook: record the session's tab, folder and title from a JSON payload on stdin")
+    register.add_argument("--event", choices=("session", "prompt", "stop"), default="session")
+    register.add_argument("--remind", action="store_true", help="also return context telling the model to use the speak tool")
+    for name in ("quiet", "unquiet"):
+        sub.add_parser(name).add_argument("--session-id", required=True)
+    sub.add_parser("voices", help="Kokoro voices in the local model cache")
+    sub.add_parser("status")
+    sub.add_parser("mcp", help="run the stdio MCP server")
+    args = parser.parse_args(argv)
+    write_engine_info()
+    if args.command == "say":
+        if args.text_flag:
+            args.text = [args.text_flag]
+        result = cmd_say(args)
+    elif args.command == "register":
+        result = cmd_register(args)
+    elif args.command in {"quiet", "unquiet"}:
+        state.set_quiet(args.session_id, args.command == "quiet")
+        result = {"session_id": args.session_id, "quiet": args.command == "quiet"}
+    elif args.command == "voices":
+        result = {"voices": tts.voices()}
+    elif args.command == "status":
+        result = cmd_status(args)
+    else:
+        from . import mcp
+        return mcp.serve()
+    print(json.dumps(result))
+    return 1 if result.get("status") == "failed" else 0

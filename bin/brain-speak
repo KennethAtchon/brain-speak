@@ -1,0 +1,4 @@
+#!/bin/sh
+# brain-speak: run the engine from this checkout (no install step needed).
+HERE="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/.." && pwd)"
+PYTHONPATH="$HERE/engine${PYTHONPATH:+:$PYTHONPATH}" exec "${BRAIN_SPEAK_PYTHON:-python3}" -m brainspeak "$@"

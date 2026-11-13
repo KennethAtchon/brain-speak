@@ -1,0 +1,54 @@
+#!/bin/bash
+# Build the menu-bar app into ~/Applications/Brain Speak.app and start it at login.
+#   BRAIN_SPEAK_MLX_PYTHON=/path/to/python-with-mlx-audio  (optional) Kokoro voice; macOS `say` otherwise
+#   BRAIN_SPEAK_HF_HOME=/path/to/huggingface-cache          (optional) where the Kokoro model lives
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+APP="$HOME/Applications/Brain Speak.app"
+LABEL="dev.brainspeak.menu"
+SUPPORT="$HOME/Library/Application Support/Brain Speak"
+
+(cd "$ROOT/app" && swift build -c release)
+mkdir -p "$APP/Contents/MacOS" "$HOME/Library/LaunchAgents" "$SUPPORT/voice"
+cp "$ROOT/app/.build/release/BrainSpeak" "$APP/Contents/MacOS/BrainSpeak"
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>$LABEL</string>
+  <key>CFBundleName</key><string>Brain Speak</string>
+  <key>CFBundleExecutable</key><string>BrainSpeak</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Brain Speak brings the terminal tab an agent runs in to the front.</string>
+</dict></plist>
+PLIST
+codesign --force --sign - "$APP" >/dev/null
+
+python3 - "$SUPPORT/config.json" <<'PY'
+import json, os, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+config = json.loads(path.read_text()) if path.exists() else {}
+for key, env in (("mlx_python", "BRAIN_SPEAK_MLX_PYTHON"), ("hf_home", "BRAIN_SPEAK_HF_HOME")):
+    if os.environ.get(env):
+        config[key] = os.environ[env]
+path.write_text(json.dumps(config, indent=2))
+PY
+
+cat > "$HOME/Library/LaunchAgents/$LABEL.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>$APP</string></array>
+  <key>RunAtLoad</key><true/>
+</dict></plist>
+PLIST
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+pkill -x BrainSpeak 2>/dev/null || true
+sleep 0.5
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/$LABEL.plist"
+"$ROOT/bin/brain-speak" status >/dev/null  # records how the app calls the engine
+echo "Brain Speak installed: $APP"
+echo "Engine: $ROOT/bin/brain-speak   (add it to PATH, or see README for agent setup)"
