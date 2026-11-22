@@ -9,6 +9,8 @@
 - When the menu-bar app is running it plays the audio (pause, seek, speed); otherwise afplay does.
 - An approval request (kind "approval": a tab is waiting for the user) is never a duplicate and waits up
   to URGENT_WAIT_SECONDS for the speaker instead of being skipped, since the agent is stuck until heard.
+  So does a tab's answer while the user is talking with it by voice (kind "answer": the app sets the
+  session's conversation_until when it types a voice reply into the tab).
 """
 from __future__ import annotations
 
@@ -46,8 +48,10 @@ def speak(text: str, session_id: str | None = None, *, voice: str | None = None,
     allowed, reason = state.speech_status(session_id)
     if not allowed:
         return {"status": "suppressed", "reason": reason}
-    urgent = kind == "approval"
-    if not urgent and repeated(text, session_id):
+    if not kind and state.session(session_id).get("conversation_until", 0) > time.time():
+        kind = "answer"
+    urgent = kind in {"approval", "answer"}
+    if kind != "approval" and repeated(text, session_id):
         return {"status": "suppressed", "reason": "duplicate-update"}
     folder = state.home()
     folder.mkdir(parents=True, exist_ok=True)

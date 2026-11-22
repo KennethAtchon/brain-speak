@@ -44,8 +44,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func everySecond() {
         player.heartbeat()
-        let recording = Microphone.inUseByAnApp()
-        if recording { conversation.microphoneTaken() }
+        let recording = AudioApps.recording()
+        if recording || (conversation.busy && AudioApps.playing() != nil) { conversation.audioTaken() }
         let micInUse = store.holdForMic && recording
         if micInUse != player.micInUse { player.micInUse = micInUse }
         if popover.isShown { store.refresh() } else { store.tick() }
@@ -94,6 +94,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 let arguments = CommandLine.arguments
+if arguments.contains("--self-test") { exit(SelfTest.run()) }
+if let index = arguments.firstIndex(of: "--check-tab"), index + 1 < arguments.count { exit(SelfTest.checkTab(arguments[index + 1])) }
 if let index = arguments.firstIndex(of: "--snapshot"), index + 1 < arguments.count {
     let page: Store.Page = arguments.contains("agents") ? .agents : .recent
     MainActor.assumeIsolated { Snapshot.render(to: URL(fileURLWithPath: arguments[index + 1]), page: page) }

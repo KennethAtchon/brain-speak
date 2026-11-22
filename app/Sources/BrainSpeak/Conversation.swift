@@ -36,29 +36,31 @@ final class Conversation: ObservableObject {
         }
     }
 
-    /// Only Claude Code tabs take voice replies: their registry says when an approval prompt is open, so a
-    /// reply is never typed into one. Approval announcements and the user's own replies are not answered.
+    static let agents: Set = ["Claude", "Codex", "OpenCode"]
+
+    /// Updates from agent tabs take voice replies; approval announcements and the user's own replies do not.
     static func canReply(_ item: Utterance) -> Bool {
-        item.agent == "Claude" && item.kind != "approval" && !item.fromUser && item.sessionId != nil
+        agents.contains(item.agent) && item.kind != "approval" && !item.fromUser && item.sessionId != nil
     }
 
     /// A live update finished playing to the end. Nothing is heard while another app records (dictation into
-    /// OpenWhispr, a call): those words are meant for something else.
+    /// OpenWhispr, a call) or plays sound (a video): the microphone would take those words for a reply.
     func updateFinished(_ item: Utterance) {
-        guard enabled, !busy, Self.canReply(item), !Microphone.inUseByAnApp() else { return }
+        guard enabled, !busy, Self.canReply(item), !AudioApps.recording(), AudioApps.playing() == nil else { return }
         start(item, window: Self.startWindow)
     }
 
-    /// Another app started recording while Brain Speak listens: stop, before its words are taken as a reply.
-    func microphoneTaken() {
+    /// Another app started recording or playing while Brain Speak listens: stop before its sound becomes a reply.
+    func audioTaken() {
         if phase == .listening || phase == .hearing { cancel() }
     }
 
     /// Reply now (⌃⌥V or the mic button); pressing it while listening ends the reply.
     func reply(to item: Utterance?) {
         if busy { return finishNow() }
-        guard let item, Self.canReply(item) else { return show(.failed("Voice replies go to Claude Code tabs; nothing to reply to.", openWhispr: false)) }
-        guard !Microphone.inUseByAnApp() else { return show(.failed("Another app is using the microphone.", openWhispr: false)) }
+        guard let item, Self.canReply(item) else { return show(.failed("There is no agent update to reply to.", openWhispr: false)) }
+        guard !AudioApps.recording() else { return show(.failed("Another app is using the microphone.", openWhispr: false)) }
+        if let app = AudioApps.playing() { return show(.failed("Pause the sound playing in \(app) to reply; the mic would hear it.", openWhispr: false)) }
         start(item, window: Self.manualStartWindow)
     }
 
@@ -117,8 +119,13 @@ final class Conversation: ObservableObject {
         guard !Task.isCancelled else { return }
         let folder = item.folder.nonEmpty ?? "the tab"
         switch Terminal.deliver(reply, to: item) {
-        case .sent:
+        case .typed(let typed):
+            guard await Terminal.received(reply, typed) else {
+                copy(reply)
+                return show(.failed("Typed into \(folder), but it did not take it. Your reply is copied.", openWhispr: false))
+            }
             History.saveReply(reply, samples: samples, to: item)
+            if let id = typed.sessionId ?? item.sessionId { Files.awaitAnswer(from: id) }
             show(.sent("Sent to \(folder): “\(reply)”"))
         case .waitingForApproval:
             copy(reply)

@@ -6,8 +6,8 @@ import Foundation
 /// pause flag in control.json so pause means the same thing whether the app or afplay is playing.
 /// An update handed over while something is already playing, while the user is answering by voice, or
 /// while an app is using the microphone (when holdForMic is on), is not played over it: it is marked
-/// skipped for the user to hear later. An approval request is the exception: it ends a replay, since an
-/// agent is stuck until the user hears it.
+/// skipped for the user to hear later. An approval request, or the answer to the user's voice reply, is the
+/// exception: it ends a replay, since the agent is stuck, or the user is waiting, until it is heard.
 @MainActor
 final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     enum Status: String { case idle, playing, paused, finished, stopped }
@@ -121,7 +121,7 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let json = Files.read(file)
         try? FileManager.default.removeItem(at: file)
         guard let item = Utterance(json) else { return }
-        let urgent = item.kind == "approval" && isActive && !currentIsLive
+        let urgent = (item.kind == "approval" || item.kind == "answer") && isActive && !currentIsLive
         let reason = listening ? "busy" : (isActive && !urgent) ? "busy" : (holding ? "microphone" : nil)
         guard let reason else {
             queued = []

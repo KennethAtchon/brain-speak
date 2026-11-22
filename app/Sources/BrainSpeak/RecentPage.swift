@@ -17,7 +17,7 @@ struct RecentPage: View {
                     .padding(.leading, 4)
                 Spacer().frame(height: 10)
             }
-            SectionLabel(title: "Latest", detail: store.history.isEmpty ? "" : "\(store.history.count) saved, up to 20")
+            SectionLabel(title: "Latest", detail: store.history.isEmpty ? "" : "\(store.history.count) saved")
                 .padding(.leading, 2)
                 .padding(.bottom, 2)
             if store.history.isEmpty {

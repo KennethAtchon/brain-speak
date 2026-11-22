@@ -129,22 +129,99 @@ enum Terminal {
         """)
     }
 
-    enum Delivery { case sent, waitingForApproval, tabClosed, failed }
+    enum Delivery: Equatable { case typed(Typed), waitingForApproval, tabClosed, failed }
+    struct Typed: Equatable { let tty: String; let sessionId: String?; let wasBusy: Bool }
 
-    /// Type a voice reply into the Claude Code tab an update came from, which sends it as the next prompt.
-    /// Refused while that tab shows an approval prompt (its registry status is "waiting"): Return there would
-    /// answer the prompt instead of sending the words.
+    /// Type a voice reply into the tab an update came from, which sends it as the next prompt. Refused while
+    /// that tab shows an approval prompt (Claude's registry says "waiting", or the screen ends in one):
+    /// Return there would answer the prompt instead of sending the words.
     static func deliver(_ text: String, to item: Utterance) -> Delivery {
-        guard let tab = ClaudeRegistry.tab(sessionId: item.sessionId, tty: item.tty), isTTYName(tab.tty) else { return .tabClosed }
-        if tab.status == "waiting" { return .waitingForApproval }
-        let typed = appleScriptString(text)
-        let iTermTyped = iTermInstalled ? run("""
+        guard let target = replyTab(for: item) else { return .tabClosed }
+        if target.status == "waiting" { return .waitingForApproval }
+        guard let screen = screen(tty: target.tty) else { return .failed }
+        if showsApproval(screen) { return .waitingForApproval }
+        guard type(text, tty: target.tty) else { return .failed }
+        return .typed(Typed(tty: target.tty, sessionId: target.sessionId, wasBusy: target.status == "busy"))
+    }
+
+    /// Whether typed words reached the agent: an idle Claude Code tab turns busy, or the words show on its
+    /// screen (a busy tab queues them). A terminal can drop input, for example while a hook is running.
+    static func received(_ text: String, _ typed: Typed) async -> Bool {
+        let words = String(text.prefix(24))
+        for _ in 0..<6 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if !typed.wasBusy, ClaudeRegistry.tab(sessionId: typed.sessionId, tty: typed.tty)?.status == "busy" { return true }
+            if screen(tty: typed.tty)?.contains(words) == true { return true }
+        }
+        return false
+    }
+
+    /// The live tab an update came from: Claude Code's registry (which also knows about approval prompts),
+    /// or for Codex and OpenCode the recorded agent process, still alive on the same terminal.
+    private static func replyTab(for item: Utterance) -> (tty: String, sessionId: String?, status: String)? {
+        if item.agent == "Claude" {
+            guard let entry = ClaudeRegistry.tab(sessionId: item.sessionId, tty: item.tty), isTTYName(entry.tty) else { return nil }
+            return (entry.tty, entry.sessionId, entry.status)
+        }
+        guard let id = item.sessionId, isTTYName(item.tty) else { return nil }
+        let pid = Int32(Files.read(Files.sessionFile(id))["pid"] as? Int ?? 0)
+        return liveTTY(pid) == item.tty ? (item.tty, id, "") : nil
+    }
+
+    /// Whether a screen ends in an agent's approval prompt: Claude Code ("Do you want to …?" over numbered
+    /// choices), Codex ("Would you like to run …?"), OpenCode (its permission choices) or a [y/N]. The choices
+    /// must be in the last lines, where a live prompt sits, so the same words higher up (an agent quoting a
+    /// prompt in its reply) do not count.
+    static func showsApproval(_ screen: String) -> Bool {
+        let lines = screen.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let question = lines.suffix(24).joined(separator: "\n")
+        let choices = lines.suffix(8).joined(separator: "\n")
+        func has(_ text: String, _ pattern: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
+        let numberedYes = has(choices, #"(?m)^[│|]?\s*([❯›>]\s*)?1\.\s+Yes"#)
+        let claude = numberedYes && has(question, #"Do you want to [^\n]*\?"#)
+        let codex = choices.contains("No, and tell Codex what to do differently") || choices.contains("Yes, proceed")
+            || (numberedYes && has(question, #"Would you like to (run|make|apply|grant|allow)"#))
+        let openCode = choices.contains("Reject permission") || (choices.contains("Allow once") && choices.contains("Reject"))
+        return claude || codex || openCode || has(lines.suffix(3).joined(separator: "\n"), #"\[[yY]/[nN]\]|\([yY]/[nN]\)"#)
+    }
+
+    /// The text a terminal tab shows now, nil when no iTerm2 or Terminal tab has that tty.
+    static func screen(tty: String) -> String? {
+        guard isTTYName(tty) else { return nil }
+        if iTermInstalled, let text = run("""
         if application "iTerm2" is running then
             tell application "iTerm2"
                 repeat with w in windows
                     repeat with t in tabs of w
                         repeat with s in sessions of t
-                            if tty of s is "/dev/\(tab.tty)" then
+                            if tty of s is "/dev/\(tty)" then return contents of s
+                        end repeat
+                    end repeat
+                end repeat
+            end tell
+        end if
+        """)?.stringValue { return text }
+        return run("""
+        tell application "Terminal"
+            repeat with w in windows
+                repeat with t in tabs of w
+                    if tty of t is "/dev/\(tty)" then return contents of t
+                end repeat
+            end repeat
+        end tell
+        """)?.stringValue
+    }
+
+    /// Type a line into the tab on this tty, as if typed and followed by Return.
+    private static func type(_ text: String, tty: String) -> Bool {
+        let typed = appleScriptString(text)
+        if iTermInstalled, run("""
+        if application "iTerm2" is running then
+            tell application "iTerm2"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        repeat with s in sessions of t
+                            if tty of s is "/dev/\(tty)" then
                                 tell s to write text \(typed)
                                 return "sent"
                             end if
@@ -154,13 +231,12 @@ enum Terminal {
             end tell
         end if
         return ""
-        """)?.stringValue == "sent" : false
-        if iTermTyped { return .sent }
+        """)?.stringValue == "sent" { return true }
         return run("""
         tell application "Terminal"
             repeat with w in windows
                 repeat with t in tabs of w
-                    if tty of t is "/dev/\(tab.tty)" then
+                    if tty of t is "/dev/\(tty)" then
                         do script \(typed) in t
                         return "sent"
                     end if
@@ -168,7 +244,7 @@ enum Terminal {
             end repeat
         end tell
         return ""
-        """)?.stringValue == "sent" ? .sent : .failed
+        """)?.stringValue == "sent"
     }
 
     static func shellQuoted(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }

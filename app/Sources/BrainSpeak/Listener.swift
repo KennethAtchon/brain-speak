@@ -2,7 +2,7 @@ import AVFoundation
 
 /// One spoken reply from the default microphone, as 16 kHz mono samples (what OpenWhispr's server takes).
 /// It waits up to `startWindow` seconds for half a second of speech, then records until 1.2 s of quiet or
-/// 30 s, keeping 0.4 s of lead-in: Shorter or quieter thresholds pick up coughs, keyboards and room noise.
+/// 30 s, keeping 0.4 s of lead-in. Shorter or quieter thresholds pick up coughs, keyboards and room noise.
 final class Listener: @unchecked Sendable {
     enum Outcome { case heard([Float]), silence, failed(String) }
 

@@ -128,6 +128,20 @@ class SpeechRules(unittest.TestCase):
         self.assertEqual(history.items()[0]["kind"], "approval")
         self.assertEqual(cli.approval_text("Claude needs your permission to use Bash", "/x/music-video"),
                          "music video needs your permission to use Bash.")
+        self.assertEqual(cli.approval_text("Claude Code needs your input", "/x/app"), "app needs your input.")
+
+    def test_the_answer_to_a_voice_reply_waits_for_the_speaker(self):
+        state.update_session("tab-h", conversation_until=time.time() + 60)
+        state.home().mkdir(parents=True, exist_ok=True)
+        held = (state.home() / "playback.lock").open("a+")
+        fcntl.flock(held, fcntl.LOCK_EX)
+        threading.Timer(0.5, held.close).start()
+        self.assertEqual(speech.speak("Here is the answer you asked for.", "tab-h")["status"], "completed")
+        self.assertEqual(history.items()[0]["kind"], "answer")
+        state.update_session("tab-h", conversation_until=time.time() - 1)
+        with (state.home() / "playback.lock").open("a+") as busy:
+            fcntl.flock(busy, fcntl.LOCK_EX)
+            self.assertEqual(speech.speak("A later progress note.", "tab-h")["reason"], "speech-busy")
 
     def test_a_running_warm_kokoro_is_used_instead_of_loading_the_model(self):
         state.home().mkdir(parents=True, exist_ok=True)

@@ -33,12 +33,15 @@ Most "make Claude talk" tools read every reply aloud. Brain Speak is built for r
 - **Holds speech while you talk**: when an app is recording from the microphone (a call, dictation), new
   updates are saved as skipped instead of played over you. Optional: say the project name first, so you
   can tell tabs apart by ear.
-- **Talk back.** When an update from a Claude Code tab finishes, Brain Speak chimes and listens for five
-  seconds. Answer out loud and your words are transcribed by [OpenWhispr](https://github.com/OpenWhispr/openwhispr)'s
+- **Talk back.** When an update from a Claude Code, Codex or OpenCode tab finishes, Brain Speak chimes and
+  listens for five seconds. Answer out loud and your words are transcribed by [OpenWhispr](https://github.com/OpenWhispr/openwhispr)'s
   local model, shown for a moment (Cancel or ⌃⌥. to drop them), then typed into that tab as its next prompt,
-  so you can go back and forth without touching the keyboard. ⌃⌥V replies to the newest update at any time.
-  It never types into a tab showing an approval prompt (Return there would approve it), and it does not
-  listen while another app is recording, such as OpenWhispr dictation. Your replies are saved with the updates.
+  so you can go back and forth without touching the keyboard. The agent's answer is never skipped: for five
+  minutes after you reply, its updates wait for the speaker. ⌃⌥V replies to the newest update at any time.
+  Guards: it never types into a tab whose screen (or Claude's own session registry) shows an approval
+  prompt, since Return there would approve it; it does not listen while another app records (OpenWhispr
+  dictation, a call) or plays sound (a video, whose words the mic would hear); and it checks the tab took
+  your words, copying them for you if it did not. Your replies are saved with the updates.
 - **A voice per tab**: each open tab speaks with its own Kokoro voice (your main voice first), so you can
   tell agents apart by ear. Right-click a tab to pick its voice; turn it off in the gear menu.
 - **Approval alerts**: when Claude Code stops to ask permission, you hear "azelify needs your permission to

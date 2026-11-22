@@ -22,6 +22,12 @@ enum Files {
             try JSONSerialization.data(withJSONObject: value).write(to: url, options: .atomic)
         } catch { NSLog("Brain Speak: cannot write %@: %@", url.path, error.localizedDescription) }
     }
+    /// After a voice reply, the tab's answer waits for the speaker instead of being skipped (engine: speech.py).
+    static func awaitAnswer(from sessionId: String, seconds: Double = 300) {
+        let url = sessionFile(sessionId)
+        write(read(url).merging(["session_id": sessionId, "conversation_until": Date().timeIntervalSince1970 + seconds]) { $1 }, url)
+    }
+
     static func sessionFile(_ id: String) -> URL {
         let digest = SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
         return root.appendingPathComponent("sessions/\(digest).json")

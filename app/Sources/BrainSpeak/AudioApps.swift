@@ -1,16 +1,26 @@
+import AppKit
 import CoreAudio
 import Darwin
 
-/// Whether an app is recording from a microphone right now (a call, dictation, a voice memo). System
-/// daemons that keep input open all the time, such as the "Hey Siri" listener, do not count.
-enum Microphone {
-    static func inUseByAnApp() -> Bool {
-        processObjects().contains { object in
-            guard uint32(object, kAudioProcessPropertyIsRunningInput) != 0 else { return false }
+/// What other apps are doing with audio right now. Recording (a call, dictation into OpenWhispr) holds
+/// speech; recording or playing (a video in the browser) stops Brain Speak listening for a voice reply,
+/// since the microphone would take that sound for the user's words. System daemons that keep audio open
+/// all the time, such as the "Hey Siri" listener, do not count, and neither does Brain Speak itself.
+enum AudioApps {
+    static func recording() -> Bool { !apps(kAudioProcessPropertyIsRunningInput).isEmpty }
+
+    /// The name of an app playing sound ("Zen"), nil when none is.
+    static func playing() -> String? {
+        apps(kAudioProcessPropertyIsRunningOutput).lazy.compactMap { NSRunningApplication(processIdentifier: $0)?.localizedName ?? "another app" }.first
+    }
+
+    private static func apps(_ activity: AudioObjectPropertySelector) -> [pid_t] {
+        processObjects().compactMap { object in
+            guard uint32(object, activity) != 0 else { return nil }
             let pid = pid_t(bitPattern: uint32(object, kAudioProcessPropertyPID))
-            guard pid > 0, pid != getpid() else { return false }
+            guard pid > 0, pid != getpid() else { return nil }
             let path = executablePath(pid)
-            return !path.isEmpty && !path.hasPrefix("/usr/") && !path.hasPrefix("/System/Library/") && !path.hasPrefix("/Library/Apple/")
+            return path.isEmpty || path.hasPrefix("/usr/") || path.hasPrefix("/System/Library/") || path.hasPrefix("/Library/Apple/") ? nil : pid
         }
     }
 

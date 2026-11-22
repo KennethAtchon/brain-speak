@@ -1,0 +1,56 @@
+import Foundation
+
+/// `BrainSpeak --self-test`: the rules a voice reply relies on, run through the real code (the Command Line
+/// Tools ship no Swift test framework). Exits 1 on the first broken rule.
+enum SelfTest {
+    static func run() -> Int32 {
+        var failures: [String] = []
+        func expect(_ condition: Bool, _ rule: String) { if !condition { failures.append(rule) } }
+
+        let claudePrompt = """
+         Bash command
+           git push origin main
+         Do you want to proceed?
+         ❯ 1. Yes
+           2. Yes, and don't ask again for git push commands
+           3. No, and tell Claude what to do differently (esc)
+        """
+        let codexPrompt = "Would you like to run the following command?\n  $ rm -rf build\n› 1. Yes, proceed\n  2. No, and tell Codex what to do differently"
+        let idleClaude = "● Done. Do you want to ship it today?\n\n> \n  ⏵⏵ auto mode on"
+        expect(Terminal.showsApproval(claudePrompt), "a Claude Code permission prompt blocks typing")
+        expect(Terminal.showsApproval(codexPrompt), "a Codex approval prompt blocks typing")
+        expect(Terminal.showsApproval("Permission required\n  Allow once   Allow always   Reject"), "an OpenCode permission prompt blocks typing")
+        expect(Terminal.showsApproval("Overwrite file? [y/N]"), "a [y/N] question blocks typing")
+        expect(Terminal.showsApproval("Do you want to make this edit to main.swift?\n> 1. Yes\n  2. No"), "a prompt drawn with > still blocks typing")
+        expect(!Terminal.showsApproval(idleClaude), "a question in the agent's own reply does not block typing")
+        let quoted = claudePrompt + "\n" + (1...10).map { "● line \($0) of the agent's reply" }.joined(separator: "\n") + "\n> \n  ⏵⏵ auto mode on"
+        expect(!Terminal.showsApproval(quoted), "a prompt quoted higher up the screen does not block typing")
+
+        expect(Transcriber.meaningful("um") == nil, "a filler take is dropped")
+        expect(Transcriber.meaningful(" Thank you. ") == nil, "a silence hallucination is dropped")
+        expect(Transcriber.meaningful("/compact the plan") == "compact the plan", "a leading slash is not sent as a command")
+        expect(Transcriber.meaningful("Yes, go ahead.") == "Yes, go ahead.", "a short real answer is kept")
+
+        func session(_ agent: String, _ id: String, _ extra: [String: Any] = [:]) -> Session {
+            Session(file: URL(fileURLWithPath: "/dev/null"), state: ["session_id": id, "agent": agent, "cwd": "/tmp/it's here"].merging(extra) { $1 })
+        }
+        let uuid = "6f1c2a9e-0000-4000-8000-00000000c1a5"
+        expect(Terminal.resumeCommand(session("Claude", uuid, ["launch_env": ["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"], "launch_args": ["--dangerously-skip-permissions"]]))
+               == "cd '/tmp/it'\\''s here' && CLAUDE_CODE_EXPERIMENTAL_CODE_MODE='1' claude '--dangerously-skip-permissions' --resume \(uuid)",
+               "Claude resumes with its flags, in its folder")
+        expect(Terminal.resumeCommand(session("Codex", uuid))?.hasSuffix("codex resume \(uuid)") == true, "Codex resumes by thread id")
+        expect(Terminal.resumeCommand(session("OpenCode", "ses_abc123"))?.hasSuffix("opencode --session ses_abc123") == true, "OpenCode resumes by session id")
+        expect(Terminal.resumeCommand(session("Codex", "codex-1234")) == nil, "a made-up id is not resumed")
+
+        failures.forEach { print("FAIL: \($0)") }
+        print(failures.isEmpty ? "self-test: all rules hold" : "self-test: \(failures.count) broken")
+        return failures.isEmpty ? 0 : 1
+    }
+
+    /// `BrainSpeak --check-tab ttys003`: what a voice reply would find in that tab right now.
+    static func checkTab(_ tty: String) -> Int32 {
+        guard let screen = Terminal.screen(tty: tty) else { print("unreadable: no iTerm2 or Terminal tab on \(tty)"); return 1 }
+        print(Terminal.showsApproval(screen) ? "approval prompt: a reply would not be typed" : "clear: a reply would be typed")
+        return 0
+    }
+}
