@@ -1,0 +1,75 @@
+import Foundation
+
+/// One saved update, as the engine wrote it to recent/<id>.json next to its WAV.
+struct Utterance: Identifiable, Equatable {
+    let id: String
+    let text: String
+    let wav: URL
+    let sessionId: String?
+    let agent: String
+    let title: String
+    let cwd: String
+    let tty: String
+    let createdAt: Double
+    let duration: Double
+    /// Why it could not play when it arrived ("busy", "microphone"); nil when it was spoken.
+    let skipped: String?
+    let heardAt: Double?
+
+    init?(_ json: [String: Any]) {
+        guard let id = json["id"] as? String, let wav = json["wav"] as? String else { return nil }
+        self.id = id
+        text = json["text"] as? String ?? ""
+        self.wav = URL(fileURLWithPath: wav)
+        sessionId = json["session_id"] as? String
+        agent = json["agent"] as? String ?? ""
+        title = json["title"] as? String ?? ""
+        cwd = json["cwd"] as? String ?? ""
+        tty = json["tty"] as? String ?? ""
+        createdAt = json["created_at"] as? Double ?? 0
+        duration = json["duration"] as? Double ?? 0
+        skipped = (json["skipped"] as? String)?.nonEmpty
+        heardAt = json["heard_at"] as? Double
+    }
+
+    var unheard: Bool { skipped != nil && heardAt == nil }
+    var folder: String { cwd.isEmpty ? "" : URL(fileURLWithPath: cwd).lastPathComponent }
+    var heading: String { [folder, title].filter { !$0.isEmpty }.joined(separator: " · ").nonEmpty ?? "Brain Speak" }
+    var source: String { [folder, agent].filter { !$0.isEmpty }.joined(separator: " · ") }
+    var skipLabel: String { skipped == "microphone" ? "Skipped · mic on" : "Skipped" }
+    var skipReason: String { skipped == "microphone" ? "Held because an app was using the microphone" : "Arrived while another update was playing" }
+}
+
+/// One agent session (a terminal tab), from sessions/<sha256(id)>.json and Claude's live registry.
+struct Session: Identifiable {
+    let file: URL
+    var state: [String: Any]
+    var id: String { state["session_id"] as? String ?? "" }
+    var pid: Int32 { Int32(state["pid"] as? Int ?? 0) }
+    var tty: String { state["tty"] as? String ?? "" }
+    var agent: String { state["agent"] as? String ?? "Agent" }
+    var quiet: Bool { state["quiet"] as? Bool ?? false }
+    var cwd: String { state["cwd"] as? String ?? "" }
+    var folder: String { cwd.isEmpty ? "" : URL(fileURLWithPath: cwd).lastPathComponent }
+    var path: String { cwd.replacingOccurrences(of: NSHomeDirectory(), with: "~") }
+    var spokeAt: Double { state["last_spoken_at"] as? Double ?? 0 }
+    var activeAt: Double { max(spokeAt, state["seen_at"] as? Double ?? 0) }
+    var busy: Bool { (state["status"] as? String) == "busy" }
+    var title: String {
+        let own = (state["title"] as? String)?.nonEmpty ?? (state["name"] as? String)?.nonEmpty
+        if let own { return folder.isEmpty ? own : "\(folder) · \(own)" }
+        return folder.nonEmpty ?? "\(agent) session \(id.prefix(8))"
+    }
+}
+
+/// A row in the Agents list: one terminal tab, which may have had several session ids (each /clear starts one).
+struct Tab: Identifiable {
+    let id: String
+    let session: Session
+    let members: [Session]
+    var memberIds: Set<String> { Set(members.map(\.id)) }
+}
+
+extension String { var nonEmpty: String? { isEmpty ? nil : self } }
+
+func agentGroupName(_ agent: String) -> String { agent == "Claude" ? "Claude Code" : agent }

@@ -15,7 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import speech, state, tts
+from . import history, speech, state, tts
 
 ENGINE_ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,10 +24,10 @@ def engine_command() -> list[str]:
     return [sys.executable, "-m", "brainspeak"]
 
 
-def write_engine_info() -> None:
-    """Tell the app how to call the engine (it speaks a skipped update when its badge is clicked)."""
-    path = state.home() / "engine.json"
-    info = {"python": sys.executable, "pythonpath": str(ENGINE_ROOT)}
+def write_voice_list() -> None:
+    """Give the app the voice list, so it never runs the engine (or reads the model cache) itself."""
+    path = state.home() / "voices.json"
+    info = {"voices": tts.voices()}
     if state.read_state(path) != info:
         state.write_state(path, info)
 
@@ -98,9 +98,12 @@ def cmd_register(args: argparse.Namespace) -> dict:
 
 
 def cmd_status(_: argparse.Namespace) -> dict:
+    saved = history.items()
     return {"home": str(state.home()), "app_running": state.app_alive(), "settings": state.settings(),
             "kokoro_python": tts.kokoro_python(), "voices": len(tts.voices()),
-            "recent": [{"text": item["text"][:80], "duration": round(item.get("duration", 0), 1)} for item in state.recent_items()]}
+            "unheard": sum(history.unheard(item) for item in saved),
+            "recent": [{"text": item["text"][:80], "duration": round(item.get("duration", 0), 1), "skipped": item.get("skipped")}
+                       for item in saved[:5]]}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -123,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status")
     sub.add_parser("mcp", help="run the stdio MCP server")
     args = parser.parse_args(argv)
-    write_engine_info()
+    write_voice_list()
     if args.command == "say":
         if args.text_flag:
             args.text = [args.text_flag]

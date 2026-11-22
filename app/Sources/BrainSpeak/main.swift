@@ -1,7 +1,9 @@
 import AppKit
+import Carbon
 import SwiftUI
 
-/// Menu-bar app: a waveform icon that opens the popover. It also plays what the engine hands over.
+/// Menu-bar app: a waveform icon (with the count of unheard skipped updates) that opens the popover.
+/// It also plays what the engine hands over.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let player = Player()
@@ -12,43 +14,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var timers: [Timer] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.autosaveName = "BrainSpeak"
         status.button?.target = self
         status.button?.action = #selector(toggle)
+        status.button?.imagePosition = .imageLeading
         hosting = NSHostingController(rootView: PopoverView(store: store, player: player))
         hosting.sizingOptions = [.preferredContentSize]
         popover.contentViewController = hosting
         popover.behavior = .transient
         popover.appearance = NSAppearance(named: .darkAqua)
         store.refresh()
-        store.loadVoices()
         player.heartbeat()
+        registerShortcuts()
         updateIcon()
         timers = [
             Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.player.tick(); self?.updateIcon() }
             },
             Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.player.heartbeat()
-                    if self?.popover.isShown == true { self?.store.refresh() }
-                }
+                MainActor.assumeIsolated { self?.everySecond() }
             },
         ]
         timers.forEach { RunLoop.main.add($0, forMode: .common) }
     }
 
+    func everySecond() {
+        player.heartbeat()
+        let micInUse = store.holdForMic && Microphone.inUseByAnApp()
+        if micInUse != player.micInUse { player.micInUse = micInUse }
+        if popover.isShown { store.refresh() } else { store.tick() }
+    }
+
+    func registerShortcuts() {
+        Hotkeys.shared.register([
+            .init(keyCode: kVK_ANSI_P, key: "P") { [weak self] in self?.player.togglePause() },
+            .init(keyCode: kVK_ANSI_Period, key: ".") { [weak self] in self?.player.stop() },
+            .init(keyCode: kVK_ANSI_R, key: "R") { [weak self] in self?.store.replayLatest() },
+            .init(keyCode: kVK_ANSI_S, key: "S") { [weak self] in self?.store.playUnheard() },
+        ])
+    }
+
     func updateIcon() {
-        let symbol = switch player.status {
-        case .playing: "waveform"
-        case .paused: "pause.circle"
-        default: "waveform"
-        }
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Brain Speak")
-        if status.button?.image?.name() != symbol {
+        guard let button = status.button else { return }
+        let symbol = player.status == .playing ? "waveform" : (player.paused ? "pause.circle" : "waveform")
+        if button.image?.name() != symbol {
+            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Brain Speak")
             image?.setName(symbol)
-            status.button?.image = image
+            button.image = image
+        }
+        let unheard = store.unheard.count
+        let title = unheard > 0 ? " \(unheard)" : ""
+        if button.title != title {
+            button.title = title
+            button.toolTip = unheard > 0 ? "Brain Speak: \(unheard) skipped update\(unheard == 1 ? "" : "s") not heard yet" : "Brain Speak"
         }
     }
 
@@ -68,7 +87,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 let arguments = CommandLine.arguments
 if let index = arguments.firstIndex(of: "--snapshot"), index + 1 < arguments.count {
-    MainActor.assumeIsolated { Snapshot.render(to: URL(fileURLWithPath: arguments[index + 1])) }
+    let page: Store.Page = arguments.contains("agents") ? .agents : .recent
+    MainActor.assumeIsolated { Snapshot.render(to: URL(fileURLWithPath: arguments[index + 1]), page: page) }
     exit(0)
 }
 let app = NSApplication.shared

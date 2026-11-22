@@ -1,10 +1,11 @@
 """One speaker for many agents. The rules users rely on:
 
-- One utterance at a time. Speech that arrives while another plays is dropped, not queued
-  (a queue of stale progress updates is worse than silence); the session's skipped list records it.
-- A quiet session never speaks; muting a session mid-sentence stops it.
+- One utterance at a time. Speech that arrives while another plays is not played over it and not
+  queued behind it (a queue of stale progress updates is worse than silence): it is saved as skipped,
+  with its audio, for the user to hear when they choose (history.py).
+- A quiet session never speaks and saves nothing; muting a session mid-sentence stops it.
 - The same text from the same session within DUPLICATE_SECONDS is spoken once.
-- Every utterance is saved as a WAV; the last three stay for replay.
+- Every update is saved as a WAV; the newest twenty stay for replay.
 - When the menu-bar app is running it plays the audio (pause, seek, speed); otherwise afplay does.
 """
 from __future__ import annotations
@@ -16,13 +17,12 @@ import shutil
 import signal
 import subprocess
 import time
-import uuid
 from pathlib import Path
 
-from . import state, tts
+from . import history, state, tts
 
 POLL_SECONDS = 0.2
-DUPLICATE_SECONDS = 300
+DUPLICATE_SECONDS = state.DIGEST_KEEP_SECONDS
 HANDOFF_SECONDS = 3  # the app must pick a request up this fast, or afplay plays it
 MIN_LIMIT_SECONDS = 120
 MAX_LIMIT_SECONDS = 20 * 60
@@ -39,43 +39,65 @@ def speak(text: str, session_id: str | None = None, *, voice: str | None = None,
     text = " ".join(text.split())
     if not text:
         return {"status": "failed", "reason": "empty-text"}
+    allowed, reason = state.speech_status(session_id)
+    if not allowed:
+        return {"status": "suppressed", "reason": reason}
+    if repeated(text, session_id):
+        return {"status": "suppressed", "reason": "duplicate-update"}
     folder = state.home()
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / "playback.lock").open("a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            state.record_skipped(session_id, text)
-            return {"status": "suppressed", "reason": "speech-busy"}
-        allowed, reason = state.speech_status(session_id)
-        if not allowed:
-            return {"status": "suppressed", "reason": reason}
-        digest = hashlib.sha256(text.encode()).hexdigest()
-        last_path = state.state_path("utterances", session_id or "anonymous")
-        last = state.read_state(last_path)
-        if last.get("digest") == digest and time.time() - last.get("at", 0) < DUPLICATE_SECONDS:
-            return {"status": "suppressed", "reason": "duplicate-update"}
-        state.write_state(last_path, {"digest": digest, "at": time.time()})
-
-        settings = state.settings()
-        item_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
-        wav = state.recent_folder() / f"{item_id}.wav"
-        used = tts.synthesize(text, wav, voice or settings["voice"], backend)
-        info = state.session(session_id)
-        item = {
-            "id": item_id, "text": text, "wav": str(wav), "session_id": session_id, "backend": used,
-            "voice": voice or settings["voice"], "agent": info.get("agent", ""), "title": info.get("title", ""),
-            "cwd": info.get("cwd", ""), "tty": info.get("tty", ""), "created_at": time.time(), "duration": tts.duration(wav),
-        }
-        state.write_state(state.recent_folder() / f"{item_id}.json", item)
-        state.prune_recent()
+            item = record(text, session_id, voice=voice, backend=backend, skipped="busy")
+            return {"status": "suppressed", "reason": "speech-busy", "saved": item["id"]}
+        item = record(text, session_id, voice=voice, backend=backend)
         if session_id:
             state.update_session(session_id, last_spoken_at=time.time())
         limit = time_limit(text, item["duration"])
         result = hand_to_app(item, limit) if state.app_alive() else None
         if result is None:
             result = play_with_afplay(item, limit)
-        return result | {"id": item_id, "backend": used}
+        return result | {"id": item["id"], "backend": item["backend"]}
+
+
+def repeated(text: str, session_id: str | None) -> bool:
+    """True when this session said the same text within DUPLICATE_SECONDS; otherwise remembers it."""
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    path = state.state_path("utterances", session_id or "anonymous")
+    last = state.read_state(path)
+    if last.get("digest") == digest and time.time() - last.get("at", 0) < DUPLICATE_SECONDS:
+        return True
+    state.write_state(path, {"digest": digest, "at": time.time()})
+    return False
+
+
+def spoken_text(text: str, info: dict, settings: dict) -> str:
+    """With "announce" on, an update starts with its project's name, so the ear can tell tabs apart."""
+    project = Path(info.get("cwd") or "").name.replace("-", " ").replace("_", " ").strip()
+    return f"{project}: {text}" if settings.get("announce") and project else text
+
+
+def record(text: str, session_id: str | None, *, voice: str | None, backend: str, skipped: str | None = None) -> dict:
+    """Synthesize the update into the history folder and save it (skipped: why it could not play)."""
+    settings = state.settings()
+    info = state.session(session_id)
+    voice = voice or settings["voice"]
+    item_id = history.new_id()
+    wav = history.folder() / f"{item_id}.wav"
+    used = tts.synthesize(spoken_text(text, info, settings), wav, voice, backend)
+    item = {
+        "id": item_id, "text": text, "wav": str(wav), "session_id": session_id, "backend": used, "voice": voice,
+        "agent": info.get("agent", ""), "title": info.get("title", ""), "cwd": info.get("cwd", ""),
+        "tty": info.get("tty", ""), "created_at": time.time(), "duration": tts.duration(wav),
+    }
+    if skipped:
+        item["skipped"] = skipped
+    history.save(item)
+    history.prune()
+    state.prune_sessions()
+    return item
 
 
 def hand_to_app(item: dict, limit: float) -> dict | None:
@@ -93,6 +115,8 @@ def hand_to_app(item: dict, limit: float) -> dict | None:
                 return None  # the app is not listening; afplay plays it instead
             continue
         started = started or time.monotonic()
+        if history.read(item["id"]).get("skipped"):
+            return {"status": "suppressed", "reason": "app-held", "player": "app"}  # the app saved it as skipped
         if playback.get("id") == item["id"]:
             if playback.get("status") in {"finished", "stopped"}:
                 return {"status": "completed" if playback["status"] == "finished" else "cancelled", "player": "app"}

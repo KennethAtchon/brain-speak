@@ -25,4 +25,7 @@ enum Theme {
     static let speaking = Chip(fill: hex(0x2F403D), border: hex(0x4E8B70), text: hex(0xA8EBC9))
     static let working = Chip(fill: hex(0x43372A), border: hex(0x8A6A36), text: hex(0xEDB862))
     static let idle = Chip(fill: hex(0x3A3D47), border: hex(0x5B5E69), text: hex(0xD6D8DE))
+    static let muted = Chip(fill: hex(0x30323B), border: hex(0x4A4D58), text: hex(0x9A9DA8))
+    static let skipped = Chip(fill: hex(0x48302D), border: hex(0xA45F4F), text: hex(0xF4A592))
+    static let skippedTint = hex(0xF4A592)
 }

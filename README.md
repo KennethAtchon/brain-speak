@@ -17,12 +17,23 @@ Most "make Claude talk" tools read every reply aloud. Brain Speak is built for r
 
 - **The model decides what's worth saying.** Agents call a `speak` tool (MCP) with a short spoken update;
   everything else stays text.
-- **One voice, no pile-up.** If an update arrives while another is playing, it is dropped instead of
-  queued (a queue of stale progress is worse than silence). The tab shows "1 skipped while busy"; click it to hear it.
+- **One voice, nothing lost.** An update that arrives while another is playing is not talked over and not
+  queued behind it (a queue of stale progress is worse than silence): it is saved, audio and all, as
+  *skipped*. The menu-bar icon shows how many you have not heard, Recent pins them on top, and
+  **Play all** (or ⌃⌥S) catches you up oldest first. Your own replays are never cut off by new speech.
 - **Duplicates play once**, and a muted tab never speaks (muting mid-sentence stops it).
-- **Replay the last three updates**, with a real waveform, scrubber, ±10 s and speed (0.8×–2×).
+- **Replay the last 20 updates**, with a real waveform, scrubber, ±10 s and speed (0.8×–2×). Recent shows
+  the newest five; older ones are pruned with their audio (heard ones first, unheard skipped ones last).
 - **Per-tab control**: every open agent tab is listed by tool (Claude Code / Codex / OpenCode) with its
-  status (Speaking, Working, Idle), a mute switch and a button that brings its iTerm2 or Terminal tab to the front.
+  status (Speaking, Working, Idle, Muted), its own updates (click the row), its skipped count, a mute switch
+  and a button that brings its iTerm2 or Terminal tab to the front.
+- **Resume closed sessions**: tabs closed in the last two days stay listed with a **Resume** button that
+  opens a new terminal tab running `claude --resume` (or `codex resume`, `opencode --session`) in the
+  session's folder, with the switches and experimental flags it was started with.
+- **Holds speech while you talk**: when an app is recording from the microphone (a call, dictation), new
+  updates are saved as skipped instead of played over you. Optional: say the project name first, so you
+  can tell tabs apart by ear.
+- **Shortcuts anywhere**: ⌃⌥P pause/resume, ⌃⌥. stop, ⌃⌥R replay the latest, ⌃⌥S play skipped.
 - **Local and free.** Kokoro-82M through [MLX-Audio](https://github.com/Blaizzy/mlx-audio) on Apple Silicon,
   macOS `say` as the fallback. No API keys, nothing leaves your Mac.
 
@@ -35,7 +46,7 @@ Most "make Claude talk" tools read every reply aloud. Brain Speak is built for r
 ```
 
 or from a shell: `claude plugin marketplace add KennethAtchon/brain-speak && claude plugin install brain-speak@brain-speak`.
-Claude can talk right away (through `afplay`); the menu-bar app below adds replay, pause and per-tab mute.
+Claude can talk right away (through `afplay`); the menu-bar app below adds replay, skipped updates, pause and per-tab mute.
 
 **Menu-bar app and Kokoro voice** (macOS 14+, Swift toolchain from Xcode or Command Line Tools; the engine is plain Python 3):
 
@@ -95,8 +106,8 @@ chosen by the model, not the whole reply with code and markdown.
 speak when it finishes something meaningful, fails, or needs your input. You hear it even when another app is in front.
 
 **Does it work with several agents at once?** That is what it is for. Updates take turns through one voice;
-an update that arrives while another is playing is dropped and counted ("1 skipped while busy"), so stale
-progress never piles up. Each tab can be muted on its own.
+an update that arrives while another is playing is saved as skipped (the menu-bar icon counts them), so
+stale progress never piles up and nothing is lost. Each tab can be muted on its own.
 
 **Is it free? Does it send my code anywhere?** Free and MIT-licensed. Speech is generated on your Mac
 (Kokoro through MLX-Audio, or macOS `say`). Nothing is sent to a server.
@@ -106,7 +117,8 @@ the menu bar. Playback speed 0.8× to 2×.
 
 **Linux or Windows?** The engine is portable Python; the menu-bar app and the defaults (`say`, `afplay`) are macOS only for now.
 
-**How do I stop it?** Say "quiet this session" in the chat, flip the tab's switch in the menu bar, or press Mute all.
+**How do I stop it?** Press ⌃⌥. to stop the current update or ⌃⌥P to pause (new updates are saved while
+paused). Say "quiet this session" in the chat, flip the tab's switch in the menu bar, or press Mute all.
 
 ## How it works
 
@@ -119,8 +131,9 @@ agent ──speak──▶ brain-speak engine ───────────�
 ```
 
 The engine and the app share one folder, `~/Library/Application Support/Brain Speak/voice`
-(override with `BRAIN_SPEAK_HOME`): `sessions/` (one file per agent session: tab, folder, title, mute,
-skipped updates), `recent/` (the last three WAVs), `settings.json` (voice, speed), `control.json` (pause),
+(override with `BRAIN_SPEAK_HOME`): `sessions/` (one file per agent session: tab, folder, title, mute, how
+it was launched; closed ones are forgotten after two days), `recent/` (the last 20 updates and their WAVs,
+skipped ones marked), `settings.json` (voice, speed, announce, hold for mic), `control.json` (pause),
 `playback.json` (what is playing). A file lock gives one speaker; the app's heartbeat (`app.json`) decides
 whether it or `afplay` plays.
 

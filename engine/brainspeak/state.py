@@ -3,11 +3,13 @@
 Layout (default ~/Library/Application Support/Brain Speak/voice, override with BRAIN_SPEAK_HOME):
   sessions/<sha256(id)>.json  one agent session: tab (pid, tty), agent, folder, title, quiet, skipped updates
   control.json                global pause, written by the app
-  settings.json               voice and speed, written by the app
+  settings.json               voice, speed, announce and hold_for_mic, written by the app
+  voices.json                 the Kokoro voices in the local model, for the app's picker
   playback.json               what is playing now, written by whoever plays
   app.json                    the app's heartbeat; when fresh, the app plays and the engine hands over
   requests/<id>.json          an utterance handed to the app to play
-  recent/<id>.json + .wav     the last RECENT_KEEP utterances, for replay
+  recent/<id>.json + .wav     saved updates, spoken and skipped (history.py)
+  utterances/<sha256(id)>.json  the last text each session said, for duplicate suppression
 """
 from __future__ import annotations
 
@@ -19,10 +21,15 @@ import tempfile
 import time
 from pathlib import Path
 
-RECENT_KEEP = 3
-SKIPPED_KEEP = 5
 APP_HEARTBEAT_SECONDS = 5
+CLOSED_KEEP_SECONDS = 2 * 86400  # a closed tab that spoke stays listed (and resumable) this long
+SILENT_CLOSED_KEEP_SECONDS = 3600  # a closed tab that never spoke is forgotten after an hour
+CLOSED_KEEP = 12  # at most this many closed tabs are kept
+ORPHAN_KEEP_SECONDS = 86400  # session files with no session id (left by older hooks)
+DIGEST_KEEP_SECONDS = 300  # duplicate suppression looks back this far
 AGENT_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "opencode.exe": "OpenCode"}
+LAUNCH_ENV_PREFIXES = ("CLAUDE_CODE_EXPERIMENTAL_",)  # feature flags a session needs again when it is resumed
+SESSION_FLAGS = {"--resume", "--continue", "--print", "--session-id", "--fork-session", "--session"}
 TITLE_TAIL_BYTES = 2_000_000  # Claude appends its tab title ("ai-title") to the transcript; read only the tail
 
 
@@ -82,12 +89,30 @@ def agent_process(pid: int | None = None) -> dict:
             break
         if len(fields) < 3:
             break
-        for word in fields[2].split()[:3]:
+        words = fields[2].split()
+        for index, word in enumerate(words[:3]):
             name = Path(word).name.lower()
             if name in AGENT_NAMES:
-                return {"pid": pid, "tty": "" if fields[1] == "??" else fields[1], "agent": AGENT_NAMES[name]}
+                return {"pid": pid, "tty": "" if fields[1] == "??" else fields[1], "agent": AGENT_NAMES[name],
+                        "launch_args": launch_args(words[index + 1:])}
         pid = int(fields[0])
     return {}
+
+
+def launch_args(words: list[str]) -> list[str]:
+    """The switches the agent was started with (e.g. --dangerously-skip-permissions), so resuming its session
+    starts it the same way. A flag followed by a value or a prompt is left out, as are flags that pick a session."""
+    kept = []
+    for index, word in enumerate(words):
+        following = words[index + 1] if index + 1 < len(words) else "--"
+        if word.startswith("--") and word.split("=", 1)[0] not in SESSION_FLAGS and ("=" in word or following.startswith("-")):
+            kept.append(word)
+    return kept
+
+
+def launch_env() -> dict:
+    """Experimental feature flags in the agent's environment (this process inherits it)."""
+    return {key: value for key, value in os.environ.items() if key.startswith(LAUNCH_ENV_PREFIXES)}
 
 
 def transcript_title(transcript: str | None) -> str | None:
@@ -113,6 +138,8 @@ def remember_session(session_id: str, *, cwd: str | None = None, transcript: str
     state = read_state(path)
     process = agent_process() if process is None else process
     update: dict = {"session_id": session_id, "seen_at": time.time(), **process}
+    if process.get("pid"):
+        update["launch_env"] = launch_env()
     if cwd or "cwd" not in state:
         update["cwd"] = cwd or os.getcwd()
     if transcript:
@@ -151,36 +178,56 @@ def set_quiet(session_id: str, quiet: bool) -> None:
     update_session(session_id, quiet=quiet)
 
 
-def record_skipped(session_id: str | None, text: str) -> None:
-    """Busy speech is dropped, not queued; the app shows the count and can speak the latest on a click."""
-    if not session_id:
-        return
-    skipped = session(session_id).get("skipped") or []
-    update_session(session_id, skipped=(skipped + [{"text": text, "at": time.time()}])[-SKIPPED_KEEP:])
+def pid_alive(pid: object) -> bool:
+    try:
+        os.kill(int(str(pid)), 0)
+        return True
+    except PermissionError:
+        return True  # it exists, owned by another user
+    except (OSError, ValueError):
+        return False
+
+
+def live_claude_sessions() -> set[str]:
+    """Session ids in Claude Code's own registry (~/.claude/sessions/<pid>.json) whose process is alive."""
+    ids = set()
+    for path in (Path.home() / ".claude/sessions").glob("*.json"):
+        entry = read_state(path)
+        if entry.get("sessionId") and pid_alive(entry.get("pid")):
+            ids.add(str(entry["sessionId"]))
+    return ids
+
+
+def age_seconds(path: Path) -> float:
+    try:
+        return time.time() - path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def prune_sessions() -> None:
+    """Forget closed tabs (silent ones after an hour, ones that spoke after two days, never more than
+    CLOSED_KEEP), leftover files with no session id, and expired duplicate digests."""
+    live, closed = live_claude_sessions(), []
+    for path in (home() / "sessions").glob("*.json"):
+        entry = read_state(path)
+        if not entry.get("session_id"):
+            if age_seconds(path) > ORPHAN_KEEP_SECONDS:
+                path.unlink(missing_ok=True)
+        elif entry["session_id"] not in live and not pid_alive(entry.get("pid")):
+            closed.append((max(entry.get("seen_at", 0), entry.get("last_spoken_at", 0)), bool(entry.get("last_spoken_at")), path))
+    closed.sort(reverse=True)
+    for index, (active, spoke, path) in enumerate(closed):
+        keep = CLOSED_KEEP_SECONDS if spoke else SILENT_CLOSED_KEEP_SECONDS
+        if index >= CLOSED_KEEP or time.time() - active > keep:
+            path.unlink(missing_ok=True)
+    for path in (home() / "utterances").glob("*.json"):
+        if age_seconds(path) > DIGEST_KEEP_SECONDS:
+            path.unlink(missing_ok=True)
 
 
 def app_alive() -> bool:
     beat = read_state(home() / "app.json")
     pid = beat.get("pid")
-    if not pid or time.time() - beat.get("at", 0) > APP_HEARTBEAT_SECONDS:
-        return False
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError):
-        return False
+    return bool(pid) and time.time() - beat.get("at", 0) <= APP_HEARTBEAT_SECONDS and pid_alive(pid)
 
-
-def recent_folder() -> Path:
-    return home() / "recent"
-
-
-def recent_items() -> list[dict]:
-    items = [read_state(path) for path in recent_folder().glob("*.json")]
-    return sorted((item for item in items if item.get("id")), key=lambda item: item.get("created_at", 0), reverse=True)
-
-
-def prune_recent(keep: int = RECENT_KEEP) -> None:
-    for item in recent_items()[keep:]:
-        (recent_folder() / f"{item['id']}.json").unlink(missing_ok=True)
-        (recent_folder() / f"{item['id']}.wav").unlink(missing_ok=True)

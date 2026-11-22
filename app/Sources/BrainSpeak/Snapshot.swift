@@ -1,60 +1,76 @@
 import AppKit
 import SwiftUI
 
-/// `BrainSpeak --snapshot out.png` renders the popover with the design mock's sample data at 2x,
-/// so the layout can be diffed against docs/design/mock.png without a live session.
+/// `BrainSpeak --snapshot out.png [agents]` renders the popover with sample data at 2x (the Recent page,
+/// or the Agents page with one tab and the closed list open), so the layout can be checked without a live session.
 @MainActor
 enum Snapshot {
-    static func render(to url: URL) {
+    static func render(to url: URL, page: Store.Page) {
         let player = Player()
         let store = Store(player: player)
         store.fixture = true
+        store.page = page
         let now = Date().timeIntervalSince1970
         let home = NSHomeDirectory()
-        func session(_ id: String, _ agent: String, _ folder: String, _ title: String?, busy: Bool = false, quiet: Bool = false, spoke: Double = 0, skipped: Int = 0) -> Session {
-            var state: [String: Any] = ["session_id": id, "agent": agent, "cwd": "\(home)/code/\(folder)", "tty": "ttys00\(id.count)", "seen_at": now]
+        func session(_ id: String, _ agent: String, _ folder: String, _ title: String?, busy: Bool = false, quiet: Bool = false, spoke: Double = 0) -> Session {
+            var state: [String: Any] = ["session_id": id, "agent": agent, "cwd": "\(home)/code/\(folder)", "tty": "ttys00\(id.count)",
+                                        "seen_at": now - Double(id.count) * 60, "quiet": quiet, "status": busy ? "busy" : ""]
             if let title { state["title"] = title }
-            if busy { state["status"] = "busy" }
-            if quiet { state["quiet"] = true }
             if spoke > 0 { state["last_spoken_at"] = now - spoke }
-            if skipped > 0 { state["skipped"] = (0..<skipped).map { _ in ["text": "skipped", "at": now] } }
             return Session(file: URL(fileURLWithPath: "/dev/null"), state: state)
         }
-        let tabs = [
-            session("a", "Claude", "marketing-studio", nil, busy: true),
-            session("bb", "Claude", "azelify", "typography v4"),
+        let sessions = [
+            session("a", "Claude", "marketing-studio", nil, busy: true, spoke: 120),
+            session("bb", "Claude", "azelify", "typography v4", spoke: 12),
             session("ccc", "Codex", "music-video", nil, spoke: 300),
-            session("dddd", "OpenCode", "ui-experiments", nil, quiet: true, spoke: 300, skipped: 1),
+            session("dddd", "OpenCode", "ui-experiments", nil, quiet: true, spoke: 900),
         ]
-        store.tabs = tabs.map { Tab(id: $0.id, session: $0, members: [$0], live: true) }
-        store.closed = (0..<6).map { session("closed\($0)", "Claude", "old", nil) }
-        func utterance(_ id: String, _ text: String, _ agent: String, _ folder: String, title: String = "", ago: Double, duration: Double, tty: String = "") -> Utterance {
-            Utterance(["id": id, "text": text, "wav": "/dev/null", "session_id": id == "now" ? "bb" : id, "agent": agent, "title": title,
-                       "cwd": "\(home)/code/\(folder)", "tty": tty, "created_at": now - ago, "duration": duration])!
+        store.tabs = sessions.map { Tab(id: $0.id, session: $0, members: [$0]) }
+        store.closed = [
+            session("6f1c2a9e-0000-4000-8000-00000000c1a5", "Claude", "backend", "remove the legacy writer", spoke: 7200),
+            session("019a0000-0000-7000-8000-000000000000", "Codex", "brain-speak", nil, spoke: 20000),
+        ]
+        store.history = sampleHistory(now: now, home: home)
+        if page == .agents {
+            store.expanded = ["a"]
+            store.showClosed = true
         }
-        store.recent = [
-            utterance("r1", "Notes are saved in marketing studio under docs research.", "Claude", "marketing-studio", ago: 120, duration: 22),
-            utterance("r2", "The render finished, stills at 0:04 and 0:31 look right.", "Codex", "music-video", ago: 540, duration: 22),
-            utterance("r3", "Stress test three passes now; indexing dropped to 4 seconds.", "OpenCode", "azelify", ago: 1260, duration: 22),
-        ]
-        player.current = utterance("now", "Slice 7b is in. The canvas outline now follows the selected child, and the preview test passes.",
-                                   "Claude", "azelify", title: "typography v4 slice 7b", ago: 12, duration: 38)
+        player.current = store.history.first { $0.id == "r1" }
         player.status = .playing
         player.startedAt = Date(timeIntervalSince1970: now - 12)
-        player.duration = 38
-        player.position = 14
+        player.duration = 14
+        player.position = 6
         player.bars = (0..<64).map { index in
             let x = Double(index)
             return Float(0.25 + 0.75 * abs(sin(x * 0.9) * cos(x * 0.37 + 1.3)) * (index % 7 == 3 ? 1 : 0.72))
         }
         store.voice = "af_heart"
         store.speed = 1.1
-        let view = PopoverView(store: store, player: player)
-        let renderer = ImageRenderer(content: view)
+        let renderer = ImageRenderer(content: PopoverView(store: store, player: player))
         renderer.scale = 2
         guard let image = renderer.cgImage else { fputs("snapshot: render failed\n", stderr); return }
         let rep = NSBitmapImageRep(cgImage: image)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
         print("snapshot: \(image.width)x\(image.height) → \(url.path)")
+    }
+
+    /// Two unheard skipped updates and six spoken ones across the sample tabs.
+    private static func sampleHistory(now: Double, home: String) -> [Utterance] {
+        func utterance(_ id: String, _ text: String, _ session: String, _ agent: String, _ folder: String, ago: Double, duration: Double, skipped: String? = nil) -> Utterance {
+            var json: [String: Any] = ["id": id, "text": text, "wav": "/dev/null", "session_id": session, "agent": agent,
+                                       "cwd": "\(home)/code/\(folder)", "tty": "", "created_at": now - ago, "duration": duration]
+            if let skipped { json["skipped"] = skipped }
+            return Utterance(json)!
+        }
+        return [
+            utterance("s1", "Fixed my scraper; now pulling this month's top Shorts across a dozen searches.", "a", "Claude", "marketing-studio", ago: 40, duration: 9, skipped: "busy"),
+            utterance("s2", "The render finished. Stills at 0:04 and 0:31 look right.", "ccc", "Codex", "music-video", ago: 95, duration: 7, skipped: "microphone"),
+            utterance("r1", "Slice 7b is in and the preview test passes.", "bb", "Claude", "azelify", ago: 12, duration: 14),
+            utterance("r2", "Notes are saved in marketing studio under docs research.", "a", "Claude", "marketing-studio", ago: 120, duration: 22),
+            utterance("r3", "Stress test three passes now; indexing dropped to four seconds.", "dddd", "OpenCode", "ui-experiments", ago: 900, duration: 12),
+            utterance("r4", "The new writer is live in local dev and the old one is deleted.", "6f1c2a9e-0000-4000-8000-00000000c1a5", "Claude", "backend", ago: 7200, duration: 16),
+            utterance("r5", "Pushed the branch; the PR description lists the three open questions.", "bb", "Claude", "azelify", ago: 9000, duration: 11),
+            utterance("r6", "Downloads resumed; two of five files are done.", "ccc", "Codex", "music-video", ago: 12000, duration: 6),
+        ].sorted { $0.createdAt > $1.createdAt }
     }
 }

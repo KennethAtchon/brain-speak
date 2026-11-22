@@ -1,0 +1,85 @@
+import Foundation
+
+/// Claude's own tab title: the last "ai-title" line in the transcript tail, cached until the file changes.
+@MainActor
+final class ClaudeTitles {
+    private var cache: [String: (Date, String?)] = [:]
+    private let projects = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")
+
+    func title(_ id: String, cwd: String) -> String? {
+        let slug = String(cwd.map { $0.isLetter || $0.isNumber ? $0 : "-" })
+        let url = projects.appendingPathComponent(slug).appendingPathComponent("\(id).jsonl")
+        guard let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { return nil }
+        if let cached = cache[id], cached.0 == modified { return cached.1 }
+        let found = Self.lastTitle(url)
+        cache[id] = (modified, found)
+        return found
+    }
+
+    private static func lastTitle(_ url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        try? handle.seek(toOffset: size > 2_000_000 ? size - 2_000_000 : 0)
+        let data = handle.readDataToEndOfFile()
+        for line in data.split(separator: UInt8(ascii: "\n")).reversed() where line.count < 4000 {
+            if let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any], object["type"] as? String == "ai-title" {
+                return object["aiTitle"] as? String
+            }
+        }
+        return nil
+    }
+}
+
+/// Open tabs: Claude's live registry (~/.claude/sessions/<pid>.json) plus any other agent whose recorded
+/// process is still alive on the same tty. Every other recorded session is closed (the engine prunes them).
+@MainActor
+struct SessionScan {
+    let titles: ClaudeTitles
+
+    func scan() -> (tabs: [Tab], closed: [Session]) {
+        let folder = Files.root.appendingPathComponent("sessions")
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        var known = files.filter { $0.pathExtension == "json" }.map { Session(file: $0, state: Files.read($0)) }.filter { !$0.id.isEmpty }
+        var byTab: [String: [Session]] = [:]
+        var open: [(String, Session)] = []
+        for (key, current) in claudeTabs(known) {
+            byTab[key] = [current] + known.filter { $0.pid == current.pid && $0.id != current.id }
+            known.removeAll { $0.pid == current.pid || $0.id == current.id }
+            open.append((key, current))
+        }
+        var closed: [Session] = []
+        for session in known {
+            if let tty = Terminal.liveTTY(session.pid), tty == session.tty, session.agent != "Claude" {
+                let key = "\(session.pid)|\(tty)"
+                if byTab[key] == nil { open.append((key, session)) }
+                byTab[key, default: []].append(session)
+            } else { closed.append(session) }
+        }
+        let tabs = open.map { key, first in
+            let members = byTab[key] ?? [first]
+            let shown = first.agent == "Claude" ? first : members.max { $0.activeAt < $1.activeAt } ?? first
+            return Tab(id: key, session: shown, members: members)
+        }
+        return (tabs.sorted { $0.session.activeAt > $1.session.activeAt }, closed.sorted { $0.activeAt > $1.activeAt })
+    }
+
+    /// Each live Claude Code process, as its current session merged with what the engine recorded for it.
+    private func claudeTabs(_ known: [Session]) -> [(String, Session)] {
+        let registry = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
+        let entries = (try? FileManager.default.contentsOfDirectory(at: registry, includingPropertiesForKeys: nil)) ?? []
+        return entries.filter { $0.pathExtension == "json" }.compactMap { entry in
+            let info = Files.read(entry)
+            guard let pid = info["pid"] as? Int, let id = info["sessionId"] as? String, let tty = Terminal.liveTTY(Int32(pid)) else { return nil }
+            let saved = known.first { $0.id == id }?.state ?? [:]
+            var state = saved.merging(["session_id": id, "pid": pid, "tty": tty, "agent": "Claude", "status": info["status"] ?? ""]) { $1 }
+            if state["cwd"] == nil { state["cwd"] = info["cwd"] }
+            if let cwd = info["cwd"] as? String, let title = titles.title(id, cwd: cwd) { state["title"] = title }
+            if state["title"] == nil { state["name"] = info["name"] }
+            if saved["quiet"] == nil, let sibling = known.filter({ $0.pid == Int32(pid) && $0.state["quiet"] != nil }).max(by: { $0.activeAt < $1.activeAt }) {
+                state["quiet"] = sibling.quiet  // a /clear keeps the tab's mute
+            }
+            return ("\(pid)|\(tty)", Session(file: Files.sessionFile(id), state: state))
+        }
+    }
+}

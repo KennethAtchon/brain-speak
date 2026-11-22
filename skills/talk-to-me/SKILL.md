@@ -11,7 +11,7 @@ Brain Speak gives you a `speak` tool (MCP server `brain-speak`). It says text ou
   something that failed. Not for every step.
 - Write for the ear: one to four plain sentences. No markdown, code, file paths, URLs or lists.
 - Pass your `session_id` when the session context gives one; it keeps this tab's mute setting.
-- The tool returns at once. `suppressed` (busy, quiet or duplicate) is by design: never retry.
+- The tool returns at once. `suppressed` is by design: a busy update is saved for the user to hear later, quiet and duplicate ones are dropped. Never retry.
 - "quiet this session" mutes this tab, "voice on" unmutes it; the user can also mute it in the menu bar.
 
 If the tool is missing, the user can install it with

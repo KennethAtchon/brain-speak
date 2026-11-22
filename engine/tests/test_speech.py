@@ -1,15 +1,20 @@
-"""The rules a user relies on: one voice at a time, busy updates dropped (and counted), quiet tabs silent,
-duplicates spoken once, the last three kept for replay, and afplay taking over when the app is not listening."""
+"""The rules a user relies on: one voice at a time, busy updates saved as skipped (with audio) instead of lost,
+quiet tabs silent, duplicates spoken once, twenty updates kept with unheard skipped ones pruned last, closed tabs
+forgotten, and afplay taking over when the app is not listening."""
 import fcntl
+import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from brainspeak import speech, state, tts  # noqa: E402
+from brainspeak import history, speech, state, tts  # noqa: E402
+
+DEAD_PID = 999_999
 
 
 def fake_synthesize(text, output, voice, backend="auto"):
@@ -23,9 +28,11 @@ class SpeechRules(unittest.TestCase):
         self.home = tempfile.TemporaryDirectory()
         self.env = mock.patch.dict(os.environ, {"BRAIN_SPEAK_HOME": self.home.name})
         self.env.start()
+        self.spoken = []
         self.patches = [
-            mock.patch.object(tts, "synthesize", side_effect=fake_synthesize),
+            mock.patch.object(tts, "synthesize", side_effect=lambda text, *rest, **kw: self.spoken.append(text) or fake_synthesize(text, *rest, **kw)),
             mock.patch.object(state, "agent_process", return_value={}),
+            mock.patch.object(state, "live_claude_sessions", return_value=set()),
             mock.patch.object(speech, "play_with_afplay", return_value={"status": "completed", "player": "afplay"}),
         ]
         for patch in self.patches:
@@ -37,28 +44,65 @@ class SpeechRules(unittest.TestCase):
         self.env.stop()
         self.home.cleanup()
 
-    def test_speech_while_busy_is_dropped_and_counted_for_the_tab(self):
+    def test_speech_while_busy_is_saved_as_skipped_with_its_audio(self):
         state.home().mkdir(parents=True, exist_ok=True)
         with (state.home() / "playback.lock").open("a+") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             result = speech.speak("A second update", "tab-a")
         self.assertEqual(result["reason"], "speech-busy")
-        self.assertEqual([item["text"] for item in state.session("tab-a")["skipped"]], ["A second update"])
-        self.assertEqual(state.recent_items(), [])
+        [saved] = history.items()
+        self.assertEqual((saved["text"], saved["skipped"], saved["session_id"]), ("A second update", "busy", "tab-a"))
+        self.assertTrue(Path(saved["wav"]).exists())
+        self.assertTrue(history.unheard(saved))
 
     def test_quiet_tabs_stay_silent_and_duplicates_play_once(self):
         state.set_quiet("muted", True)
         self.assertEqual(speech.speak("Hello", "muted")["reason"], "quiet-session")
+        self.assertEqual(history.items(), [])
         self.assertEqual(speech.speak("Build passed", "tab-b")["status"], "completed")
         self.assertEqual(speech.speak("Build  passed", "tab-b")["reason"], "duplicate-update")
         self.assertEqual(speech.speak("Build passed", "tab-c")["status"], "completed")
 
-    def test_only_the_last_three_updates_are_kept_for_replay(self):
-        for index in range(5):
+    def test_twenty_updates_are_kept_and_unheard_skipped_ones_go_last(self):
+        history.save({"id": "0-skipped", "text": "Missed it", "skipped": "busy", "created_at": 1, "wav": ""})
+        history.save({"id": "0-heard", "text": "Heard it", "skipped": "busy", "heard_at": 5, "created_at": 2, "wav": ""})
+        for index in range(25):
             speech.speak(f"Update {index}", "tab-d")
-        kept = state.recent_items()
-        self.assertEqual([item["text"] for item in kept], ["Update 4", "Update 3", "Update 2"])
-        self.assertEqual(len(list(state.recent_folder().glob("*.wav"))), 3)
+        kept = history.items()
+        self.assertEqual(len(kept), history.HISTORY_KEEP)
+        self.assertEqual(kept[-1]["text"], "Missed it")
+        self.assertEqual(kept[0]["text"], "Update 24")
+        self.assertNotIn("Heard it", [item["text"] for item in kept])
+        self.assertEqual(len(list(history.folder().glob("*.wav"))), history.HISTORY_KEEP - 1)
+
+    def test_announce_says_the_project_but_saves_the_update_as_written(self):
+        state.write_state(state.home() / "settings.json", {"announce": True})
+        state.remember_session("tab-f", cwd="/Users/someone/code/music-video", process={})
+        speech.speak("The render finished", "tab-f")
+        self.assertEqual(self.spoken[-1], "music video: The render finished")
+        self.assertEqual(history.items()[0]["text"], "The render finished")
+
+    def test_closed_tabs_are_forgotten_and_open_ones_kept(self):
+        now = time.time()
+        sessions = {
+            "open": {"pid": os.getpid(), "seen_at": now - 10 * 86400},
+            "closed-spoke-today": {"pid": DEAD_PID, "seen_at": now - 3600, "last_spoken_at": now - 3600},
+            "closed-spoke-last-week": {"pid": DEAD_PID, "seen_at": now - 7 * 86400, "last_spoken_at": now - 7 * 86400},
+            "closed-silent": {"pid": DEAD_PID, "seen_at": now - 2 * 3600},
+        }
+        for session_id, values in sessions.items():
+            state.update_session(session_id, **values)
+        orphan = state.home() / "sessions" / "orphan.json"
+        orphan.write_text(json.dumps({"attempted": True}))
+        os.utime(orphan, (now - 2 * 86400, now - 2 * 86400))
+        state.prune_sessions()
+        left = sorted(state.read_state(path).get("session_id") for path in (state.home() / "sessions").glob("*.json"))
+        self.assertEqual(left, ["closed-spoke-today", "open"])
+
+    def test_a_resumed_session_keeps_its_switches_but_not_its_session_or_prompt(self):
+        words = ["--dangerously-skip-permissions", "--model", "opus", "--resume", "abc", "--verbose", "fix the bug"]
+        self.assertEqual(state.launch_args(words), ["--dangerously-skip-permissions"])
+        self.assertEqual(state.launch_args(["--permission-mode=auto", "--continue"]), ["--permission-mode=auto"])
 
     def test_afplay_plays_when_the_app_does_not_pick_the_request_up(self):
         with mock.patch.object(state, "app_alive", return_value=True), mock.patch.object(speech, "HANDOFF_SECONDS", 0.3):

@@ -12,11 +12,11 @@ Claude Code (one step; adds the `speak` MCP tool, hooks and the `talk-to-me` ski
 
 Codex: `codex mcp add brain-speak -- <checkout>/bin/brain-speak mcp`
 OpenCode: add `{"mcp": {"brain-speak": {"type": "local", "command": ["<checkout>/bin/brain-speak", "mcp"]}}}` to opencode.json.
-Menu-bar app (replay, pause, per-tab mute) and Kokoro voice: `pip install mlx-audio && scripts/install.sh`.
+Menu-bar app (replay, skipped updates, pause, per-tab mute, resume) and Kokoro voice: `pip install mlx-audio && scripts/install.sh`.
 
 ## Use
 
-- MCP tool `speak` {text, session_id?, voice?}: returns at once; `suppressed` (busy / quiet / duplicate) is by design, never retry.
+- MCP tool `speak` {text, session_id?, voice?}: returns at once; `suppressed` (busy: saved for the user as skipped / quiet / duplicate) is by design, never retry.
 - CLI: `bin/brain-speak say "text" [--session-id ID] [--background]`, `bin/brain-speak status`, `bin/brain-speak voices`.
 - Write for the ear: short plain sentences, no markdown or code.
 
