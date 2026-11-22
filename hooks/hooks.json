@@ -4,6 +4,9 @@
     "SessionStart": [
       { "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/brain-speak\" register --event session --remind", "timeout": 10 }] }
     ],
+    "Notification": [
+      { "matcher": "permission_prompt|elicitation_dialog", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/brain-speak\" notify", "timeout": 10 }] }
+    ],
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/brain-speak\" register --event prompt --remind", "timeout": 10 }] }
     ]

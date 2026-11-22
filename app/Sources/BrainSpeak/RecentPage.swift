@@ -87,7 +87,7 @@ struct UpdateRow: View {
         let playing = player.current?.id == item.id && player.isActive
         HStack(spacing: 0) {
             Button { player.play(item) } label: {
-                Image(systemName: playing ? "waveform" : "play.fill")
+                Image(systemName: playing ? "waveform" : (item.fromUser ? "person.fill" : "play.fill"))
                     .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(item.unheard ? Theme.hex(0x2A1A16) : Theme.text)
                     .frame(width: 22, height: 22)
@@ -96,16 +96,21 @@ struct UpdateRow: View {
             .buttonStyle(.plain)
             .padding(.leading, 3)
             VStack(alignment: .leading, spacing: 2.5) {
-                Text("“\(item.text)”")
+                Text(item.fromUser ? "You: “\(item.text)”" : "“\(item.text)”")
                     .font(.system(size: 10.5, weight: item.unheard ? .semibold : .regular))
-                    .foregroundStyle(Theme.text)
+                    .foregroundStyle(item.fromUser ? Theme.listening : Theme.text)
                 HStack(spacing: 6) {
+                    if item.kind == "approval" {
+                        Text("Needs approval").font(.system(size: 9.5, weight: .medium)).foregroundStyle(Theme.working.text)
+                    }
                     if item.skipped != nil {
                         Text(item.unheard ? item.skipLabel : "Skipped · heard later")
                             .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(item.unheard ? Theme.skippedTint : Theme.tertiary)
                     }
-                    if showSource && !item.source.isEmpty { Text(item.source).font(.system(size: 9.5)).foregroundStyle(Theme.secondary) }
+                    if showSource && !item.source.isEmpty {
+                        Text(item.fromUser ? "to \(item.folder)" : item.source).font(.system(size: 9.5)).foregroundStyle(Theme.secondary)
+                    }
                 }
             }
             .lineLimit(1)
@@ -127,6 +132,8 @@ struct UpdateRow: View {
             Button("Copy Text") { store.copyText(item) }
             Button("Show Audio in Finder") { store.showInFinder(item) }
             if item.unheard { Button("Mark as Heard") { store.markHeard([item]) } }
+            if Conversation.canReply(item) { Button("Reply by Voice") { store.conversation.reply(to: item) } }
+            if !item.tty.isEmpty { Button("Show Tab in Terminal") { store.goToTab(item.tty) } }
         }
     }
 }

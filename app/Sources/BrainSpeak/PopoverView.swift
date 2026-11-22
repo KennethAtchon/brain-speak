@@ -18,6 +18,9 @@ struct PopoverView: View {
                 .frame(height: 51)
             NowPlayingCard(store: store, player: player)
                 .frame(height: 187.5)
+            if store.conversation.phase != .idle {
+                ConversationStrip(conversation: store.conversation).padding(.top, 8)
+            }
             PageBar(store: store)
                 .padding(.top, 12)
                 .padding(.bottom, 8)
@@ -76,9 +79,21 @@ struct Header: View {
                 .font(.system(size: 14.5, weight: .semibold))
                 .foregroundStyle(Theme.text)
                 .padding(.leading, 9)
-            StatusPill(player: player)
+            StatusPill(player: player, conversation: store.conversation)
                 .padding(.leading, 11)
             Spacer()
+            Button { store.setConversation(!store.conversationOn) } label: {
+                Image(systemName: store.conversationOn ? "mic.fill" : "mic.slash")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(store.conversationOn ? Theme.listening : Theme.secondary)
+                    .frame(width: 22.5, height: 22.5)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.control))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.controlBorder, lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .help(store.conversationOn ? "Reply by voice is on: after a Claude Code update, speak within 5 s to answer (⌃⌥V any time)"
+                                       : "Reply by voice is off (⌃⌥V still replies to the newest update)")
+            .padding(.trailing, 6)
             MenuButton(items: { settingsMenu(store: store, player: player) }) {
                 Image(systemName: "gearshape")
                     .font(.system(size: 10.5, weight: .regular))
@@ -96,6 +111,8 @@ struct Header: View {
 @MainActor
 func settingsMenu(store: Store, player: Player) -> [MenuItem] {
     [
+        MenuItem(title: "Reply by voice after updates (OpenWhispr)", checked: store.conversationOn) { store.setConversation(!store.conversationOn) },
+        MenuItem(title: "A different voice for each tab", checked: store.voicePerTab) { store.setVoicePerTab(!store.voicePerTab) },
         MenuItem(title: "Say the project name first", checked: store.announce) { store.setAnnounce(!store.announce) },
         MenuItem(title: "Hold speech while the mic is in use", checked: store.holdForMic) { store.setHoldForMic(!store.holdForMic) },
         MenuItem(title: "Shortcuts (anywhere)", header: true) {},
@@ -103,6 +120,7 @@ func settingsMenu(store: Store, player: Player) -> [MenuItem] {
         MenuItem(title: "Stop", shortcut: ".") { player.stop() },
         MenuItem(title: "Replay the latest update", shortcut: "r") { store.replayLatest() },
         MenuItem(title: "Play skipped updates", shortcut: "s") { store.playUnheard() },
+        MenuItem(title: "Reply by voice to the newest update", shortcut: "v") { store.replyByVoice() },
         MenuItem(title: "Open Data Folder", separatorBefore: true) { store.openDataFolder() },
         MenuItem(title: "Forget Closed Sessions") { store.forgetClosed() },
         MenuItem(title: "Quit Brain Speak") { NSApp.terminate(nil) },
@@ -111,8 +129,11 @@ func settingsMenu(store: Store, player: Player) -> [MenuItem] {
 
 struct StatusPill: View {
     @ObservedObject var player: Player
+    @ObservedObject var conversation: Conversation
     var body: some View {
-        let (label, dot): (String, Color) = if player.status == .playing {
+        let (label, dot): (String, Color) = if conversation.busy {
+            ("Listening", Theme.listening)
+        } else if player.status == .playing {
             ("Speaking", Theme.live)
         } else if player.paused {
             ("Paused · new updates are saved", Theme.working.text)

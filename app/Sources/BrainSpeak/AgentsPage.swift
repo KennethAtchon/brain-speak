@@ -46,7 +46,8 @@ struct AgentRow: View {
 
     var detail: String {
         let spoke = tab.session.spokeAt > 0 ? "spoke \(ago(tab.session.spokeAt, now: store.now))" : "has not spoken"
-        return [tab.session.path, spoke].filter { !$0.isEmpty }.joined(separator: " · ")
+        let voice = tab.session.voice.map { "voice \(voiceLabel($0))" } ?? ""
+        return [tab.session.path, spoke, voice].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     var body: some View {
@@ -77,6 +78,23 @@ struct AgentRow: View {
         .frame(height: 42)
         .contentShape(Rectangle())
         .onTapGesture { store.toggleExpanded(tab.id) }
+        .contextMenu { TabVoiceMenu(store: store, tab: tab) }
+    }
+}
+
+/// Right-click a tab: pick the voice it speaks with, or let Brain Speak hand it one.
+struct TabVoiceMenu: View {
+    @ObservedObject var store: Store
+    let tab: Tab
+    var body: some View {
+        let chosen = tab.session.chosenVoice
+        Button((chosen == nil ? "✓ " : "") + "Automatic voice") { store.setTabVoice(tab, nil) }
+        Divider()
+        ForEach(store.voices.filter { $0.hasPrefix("a") || $0.hasPrefix("b") }, id: \.self) { name in
+            Button((chosen == name ? "✓ " : "") + "\(voiceLabel(name)) · \(voiceAccent(name))") { store.setTabVoice(tab, name) }
+        }
+        Divider()
+        Button("Show in Terminal") { store.goToTab(tab.session.tty) }
     }
 }
 

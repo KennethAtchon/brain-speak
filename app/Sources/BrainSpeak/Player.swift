@@ -4,8 +4,10 @@ import Foundation
 /// Plays what the engine hands over (requests/<id>.json) and what the user replays, one at a time.
 /// It reports to playback.json so the engine knows when an utterance finished, and honours the shared
 /// pause flag in control.json so pause means the same thing whether the app or afplay is playing.
-/// An update handed over while something is already playing, or while an app is using the microphone
-/// (when holdForMic is on), is not played over it: it is marked skipped for the user to hear later.
+/// An update handed over while something is already playing, while the user is answering by voice, or
+/// while an app is using the microphone (when holdForMic is on), is not played over it: it is marked
+/// skipped for the user to hear later. An approval request is the exception: it ends a replay, since an
+/// agent is stuck until the user hears it.
 @MainActor
 final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     enum Status: String { case idle, playing, paused, finished, stopped }
@@ -20,9 +22,14 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var micInUse = false
     @Published private(set) var queued: [Utterance] = []
     var holdForMic = true
+    /// The user is answering an update by voice (Conversation).
+    var listening = false
+    /// Called when an update the engine handed over plays to its end (not a replay, not stopped).
+    var liveUpdateFinished: ((Utterance) -> Void)?
     var speed = 1.0 { didSet { audio?.rate = Float(speed) } }
     private var audio: AVAudioPlayer?
     private var lastReport = Date.distantPast
+    private var currentIsLive = false
 
     var isActive: Bool { status == .playing || status == .paused }
     var holding: Bool { holdForMic && micInUse }
@@ -30,14 +37,14 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     /// Play one update now, ending whatever was playing and any catch-up queue.
     func play(_ item: Utterance) {
         queued = []
-        start(item)
+        start(item, live: false)
     }
 
     /// Play updates one after another (catching up on skipped ones, oldest first).
     func playAll(_ items: [Utterance]) {
         guard let first = items.first else { return }
         queued = Array(items.dropFirst())
-        start(first)
+        start(first, live: false)
     }
 
     func togglePause() {
@@ -81,8 +88,9 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         Files.write(["pid": Int(ProcessInfo.processInfo.processIdentifier), "at": Date().timeIntervalSince1970], Files.root.appendingPathComponent("app.json"))
     }
 
-    private func start(_ item: Utterance) {
+    private func start(_ item: Utterance, live: Bool) {
         if let previous = current, isActive { report(previous, .stopped) }
+        currentIsLive = live
         audio?.stop()
         do {
             let player = try AVAudioPlayer(contentsOf: item.wav)
@@ -113,7 +121,12 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let json = Files.read(file)
         try? FileManager.default.removeItem(at: file)
         guard let item = Utterance(json) else { return }
-        guard let reason = isActive ? "busy" : (holding ? "microphone" : nil) else { return play(item) }
+        let urgent = item.kind == "approval" && isActive && !currentIsLive
+        let reason = listening ? "busy" : (isActive && !urgent) ? "busy" : (holding ? "microphone" : nil)
+        guard let reason else {
+            queued = []
+            return start(item, live: true)
+        }
         History.mark([item.id], ["skipped": reason])  // the engine sees this and stops waiting
         if !queued.isEmpty, let saved = History.load().first(where: { $0.id == item.id }) { queued.append(saved) }
     }
@@ -131,7 +144,8 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
             self.status = .finished
             self.position = self.duration
             self.report(item, .finished)
-            if !self.queued.isEmpty { self.start(self.queued.removeFirst()) }
+            if !self.queued.isEmpty { return self.start(self.queued.removeFirst(), live: false) }
+            if self.currentIsLive && flag { self.liveUpdateFinished?(item) }
         }
     }
 }

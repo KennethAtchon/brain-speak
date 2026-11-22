@@ -4,15 +4,17 @@ forgotten, and afplay taking over when the app is not listening."""
 import fcntl
 import json
 import os
+import socket
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from brainspeak import history, speech, state, tts  # noqa: E402
+from brainspeak import cli, history, speech, state, tts  # noqa: E402
 
 DEAD_PID = 999_999
 
@@ -103,6 +105,50 @@ class SpeechRules(unittest.TestCase):
         words = ["--dangerously-skip-permissions", "--model", "opus", "--resume", "abc", "--verbose", "fix the bug"]
         self.assertEqual(state.launch_args(words), ["--dangerously-skip-permissions"])
         self.assertEqual(state.launch_args(["--permission-mode=auto", "--continue"]), ["--permission-mode=auto"])
+
+    def test_open_tabs_get_different_voices_and_a_cleared_tab_keeps_its_own(self):
+        settings = {"voice": "af_heart", "voice_per_tab": True}
+        state.update_session("tab-1", pid=os.getpid())
+        state.update_session("tab-2", pid=os.getppid())
+        first, second = state.voice_for("tab-1", settings, []), state.voice_for("tab-2", settings, [])
+        self.assertEqual(first, "af_heart")
+        self.assertNotEqual(first, second)
+        state.update_session("tab-1-after-clear", pid=os.getpid())
+        self.assertEqual(state.voice_for("tab-1-after-clear", settings, []), "af_heart")
+        self.assertEqual(state.voice_for("tab-2", {"voice": "af_heart", "voice_per_tab": False}, []), "af_heart")
+
+    def test_an_approval_waits_for_the_speaker_and_is_never_a_duplicate(self):
+        state.home().mkdir(parents=True, exist_ok=True)
+        held = (state.home() / "playback.lock").open("a+")
+        fcntl.flock(held, fcntl.LOCK_EX)
+        threading.Timer(0.5, held.close).start()
+        result = speech.speak("azelify needs your permission to use Bash.", "tab-g", kind="approval")
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(speech.speak("azelify needs your permission to use Bash.", "tab-g", kind="approval")["status"], "completed")
+        self.assertEqual(history.items()[0]["kind"], "approval")
+        self.assertEqual(cli.approval_text("Claude needs your permission to use Bash", "/x/music-video"),
+                         "music video needs your permission to use Bash.")
+
+    def test_a_running_warm_kokoro_is_used_instead_of_loading_the_model(self):
+        state.home().mkdir(parents=True, exist_ok=True)
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(state.home() / tts.WARM_SOCKET))
+        server.listen(1)
+
+        def answer():
+            connection, _ = server.accept()
+            request = json.loads(connection.makefile().readline())
+            Path(request["output"]).write_bytes(b"RIFF")
+            connection.sendall(b'{"ok": true}\n')
+            connection.close()
+
+        threading.Thread(target=answer).start()
+        output = state.home() / "warm.wav"
+        with mock.patch.object(tts, "kokoro_python", return_value=sys.executable), mock.patch.object(tts, "cold_kokoro") as cold:
+            tts.kokoro("Hello", "af_heart", output)
+        server.close()
+        cold.assert_not_called()
+        self.assertTrue(output.exists())
 
     def test_afplay_plays_when_the_app_does_not_pick_the_request_up(self):
         with mock.patch.object(state, "app_alive", return_value=True), mock.patch.object(speech, "HANDOFF_SECONDS", 0.3):

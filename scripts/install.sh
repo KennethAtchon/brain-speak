@@ -21,10 +21,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>Brain Speak brings the terminal tab an agent runs in to the front.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Brain Speak brings an agent's terminal tab to the front, resumes closed sessions and types your voice replies into the tab.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Brain Speak listens for a few seconds after an update so you can answer the agent by voice.</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$APP" >/dev/null
+# A real signing identity keeps the app's identity across rebuilds, so macOS remembers its microphone and
+# automation permissions; ad-hoc signing (the fallback) makes every build a new app that must ask again.
+IDENTITY="${BRAIN_SPEAK_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}')}"
+codesign --force --sign "${IDENTITY:--}" "$APP" >/dev/null
 
 python3 - "$SUPPORT/config.json" <<'PY'
 import json, os, pathlib, sys

@@ -129,6 +129,48 @@ enum Terminal {
         """)
     }
 
+    enum Delivery { case sent, waitingForApproval, tabClosed, failed }
+
+    /// Type a voice reply into the Claude Code tab an update came from, which sends it as the next prompt.
+    /// Refused while that tab shows an approval prompt (its registry status is "waiting"): Return there would
+    /// answer the prompt instead of sending the words.
+    static func deliver(_ text: String, to item: Utterance) -> Delivery {
+        guard let tab = ClaudeRegistry.tab(sessionId: item.sessionId, tty: item.tty), isTTYName(tab.tty) else { return .tabClosed }
+        if tab.status == "waiting" { return .waitingForApproval }
+        let typed = appleScriptString(text)
+        let iTermTyped = iTermInstalled ? run("""
+        if application "iTerm2" is running then
+            tell application "iTerm2"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        repeat with s in sessions of t
+                            if tty of s is "/dev/\(tab.tty)" then
+                                tell s to write text \(typed)
+                                return "sent"
+                            end if
+                        end repeat
+                    end repeat
+                end repeat
+            end tell
+        end if
+        return ""
+        """)?.stringValue == "sent" : false
+        if iTermTyped { return .sent }
+        return run("""
+        tell application "Terminal"
+            repeat with w in windows
+                repeat with t in tabs of w
+                    if tty of t is "/dev/\(tab.tty)" then
+                        do script \(typed) in t
+                        return "sent"
+                    end if
+                end repeat
+            end repeat
+        end tell
+        return ""
+        """)?.stringValue == "sent" ? .sent : .failed
+    }
+
     static func shellQuoted(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
     static func appleScriptString(_ value: String) -> String {

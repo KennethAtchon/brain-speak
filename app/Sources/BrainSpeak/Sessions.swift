@@ -31,6 +31,34 @@ final class ClaudeTitles {
     }
 }
 
+/// Claude Code's own registry of running sessions (~/.claude/sessions/<pid>.json): which session a process is
+/// on, its folder and whether it is busy, idle or waiting for the user (an approval prompt).
+enum ClaudeRegistry {
+    struct Entry {
+        let pid: Int32
+        let sessionId: String
+        let status: String
+        let tty: String
+        let info: [String: Any]
+    }
+
+    static func entries() -> [Entry] {
+        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" }.compactMap { file in
+            let info = Files.read(file)
+            guard let pid = info["pid"] as? Int, let id = info["sessionId"] as? String, let tty = Terminal.liveTTY(Int32(pid)) else { return nil }
+            return Entry(pid: Int32(pid), sessionId: id, status: info["status"] as? String ?? "", tty: tty, info: info)
+        }
+    }
+
+    /// The live Claude process for a session, or the one now running in its tab (after a /clear).
+    static func tab(sessionId: String?, tty: String) -> Entry? {
+        let live = entries()
+        return live.first { $0.sessionId == sessionId } ?? live.first { !tty.isEmpty && $0.tty == tty }
+    }
+}
+
 /// Open tabs: Claude's live registry (~/.claude/sessions/<pid>.json) plus any other agent whose recorded
 /// process is still alive on the same tty. Every other recorded session is closed (the engine prunes them).
 @MainActor
@@ -66,13 +94,10 @@ struct SessionScan {
 
     /// Each live Claude Code process, as its current session merged with what the engine recorded for it.
     private func claudeTabs(_ known: [Session]) -> [(String, Session)] {
-        let registry = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
-        let entries = (try? FileManager.default.contentsOfDirectory(at: registry, includingPropertiesForKeys: nil)) ?? []
-        return entries.filter { $0.pathExtension == "json" }.compactMap { entry in
-            let info = Files.read(entry)
-            guard let pid = info["pid"] as? Int, let id = info["sessionId"] as? String, let tty = Terminal.liveTTY(Int32(pid)) else { return nil }
+        ClaudeRegistry.entries().map { entry in
+            let (pid, id, tty, info) = (Int(entry.pid), entry.sessionId, entry.tty, entry.info)
             let saved = known.first { $0.id == id }?.state ?? [:]
-            var state = saved.merging(["session_id": id, "pid": pid, "tty": tty, "agent": "Claude", "status": info["status"] ?? ""]) { $1 }
+            var state = saved.merging(["session_id": id, "pid": pid, "tty": tty, "agent": "Claude", "status": entry.status]) { $1 }
             if state["cwd"] == nil { state["cwd"] = info["cwd"] }
             if let cwd = info["cwd"] as? String, let title = titles.title(id, cwd: cwd) { state["title"] = title }
             if state["title"] == nil { state["name"] = info["name"] }

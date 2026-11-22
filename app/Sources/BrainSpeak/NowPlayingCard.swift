@@ -92,6 +92,9 @@ struct Transport: View {
             .help(active ? "Pause or resume (⌃⌥P)" : "Play")
             ControlButton(symbol: "gobackward.10", width: 37.5) { player.skipBack() }.disabled(!active)
             ControlButton(symbol: "stop.fill", width: 37.5, size: 10) { player.stop() }.disabled(!active).help("Stop (⌃⌥.)")
+            ControlButton(symbol: "mic", width: 37.5, size: 12) { store.conversation.reply(to: item.flatMap { Conversation.canReply($0) ? $0 : nil } ?? store.replyTarget) }
+                .disabled(store.replyTarget == nil)
+                .help("Reply by voice to this tab (⌃⌥V)")
             Rectangle().fill(Theme.hairline).frame(width: 1, height: 25).padding(.horizontal, 1.5)
             MenuButton(items: {
                 [0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0].map { value in

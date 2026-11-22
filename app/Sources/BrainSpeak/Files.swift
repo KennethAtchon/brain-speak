@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import Foundation
 
@@ -46,5 +47,30 @@ enum History {
 
     static func markHeard(_ items: [Utterance]) {
         mark(items.filter(\.unheard).map(\.id), ["heard_at": Date().timeIntervalSince1970])
+    }
+
+    /// Save the user's voice reply next to the update it answered, so the back and forth can be replayed.
+    /// The engine counts it against the 20 kept and prunes it like any other.
+    static func saveReply(_ text: String, samples: [Float], to item: Utterance) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let id = formatter.string(from: Date()) + "-" + UUID().uuidString.prefix(6).lowercased()
+        let wav = Files.history.appendingPathComponent("\(id).wav")
+        guard writeAudio(samples, to: wav) else { return }
+        Files.write(["id": id, "text": text, "wav": wav.path, "session_id": item.sessionId as Any, "agent": item.agent, "title": item.title,
+                     "cwd": item.cwd, "tty": item.tty, "created_at": Date().timeIntervalSince1970,
+                     "duration": Double(samples.count) / Listener.sampleRate, "from_user": true],
+                    Files.history.appendingPathComponent("\(id).json"))
+    }
+
+    /// 16 kHz mono float WAV; the file is finished when it is released at the end of this function.
+    private static func writeAudio(_ samples: [Float], to url: URL) -> Bool {
+        guard !samples.isEmpty,
+              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Listener.sampleRate, channels: 1, interleaved: false),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+              let file = try? AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false) else { return false }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        samples.withUnsafeBufferPointer { buffer.floatChannelData?[0].update(from: $0.baseAddress!, count: samples.count) }
+        return (try? file.write(from: buffer)) != nil
     }
 }

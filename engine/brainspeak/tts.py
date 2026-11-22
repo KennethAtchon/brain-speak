@@ -1,11 +1,15 @@
 """Text to a WAV file. Kokoro-82M through MLX-Audio when available (Apple Silicon), macOS `say` otherwise.
 
-Every backend writes a WAV, so the app can draw its waveform, seek it and replay it.
+Every backend writes a WAV, so the app can draw its waveform, seek it and replay it. Kokoro runs warm
+in kokoro_server.py once it has been started; until then (and if it fails) each update loads the model
+in its own process.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -14,6 +18,8 @@ from pathlib import Path
 from . import state
 
 DEFAULT_MODEL = "mlx-community/Kokoro-82M-bf16"
+WARM_SOCKET = "kokoro.sock"
+WARM_TIMEOUT_SECONDS = 120
 
 
 def kokoro_python() -> str | None:
@@ -54,6 +60,40 @@ def kokoro(text: str, voice: str, output: Path) -> None:
     python = kokoro_python()
     if python is None:
         raise FileNotFoundError("mlx-audio is not installed (pip install mlx-audio), or set BRAIN_SPEAK_MLX_PYTHON")
+    if warm_kokoro(text, voice, output):
+        return
+    start_warm_kokoro(python)
+    cold_kokoro(python, text, voice, output)
+
+
+def warm_kokoro(text: str, voice: str, output: Path) -> bool:
+    """Ask the warm server; False when none is running or it failed, so the caller takes the cold path."""
+    request = {"text": text, "voice": voice, "lang_code": voice[:1] or "a", "output": str(output)}
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(WARM_TIMEOUT_SECONDS)
+            client.connect(str(state.home() / WARM_SOCKET))
+            client.sendall((json.dumps(request) + "\n").encode())
+            reply = json.loads(client.makefile().readline() or "{}")
+    except (OSError, ValueError):
+        return False
+    if reply.get("ok") and output.exists():
+        return True
+    print(f"brain-speak: warm Kokoro failed ({reply.get('error')}); loading it for this update", file=sys.stderr)
+    return False
+
+
+def start_warm_kokoro(python: str) -> None:
+    """Start kokoro_server.py in the background (it refuses to run twice and exits when idle)."""
+    log = state.home() / "kokoro.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    environment = kokoro_env() | {"PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    with log.open("ab") as handle:
+        subprocess.Popen([python, "-m", "brainspeak.kokoro_server", str(state.home() / WARM_SOCKET), kokoro_model()],
+                         stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True, env=environment)
+
+
+def cold_kokoro(python: str, text: str, voice: str, output: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="kokoro-") as folder:
         command = [python, "-m", "mlx_audio.tts.generate", "--model", kokoro_model(), "--text", text,
                    "--voice", voice, "--lang_code", voice[:1] or "a", "--output_path", folder,

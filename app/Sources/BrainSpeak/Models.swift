@@ -15,6 +15,10 @@ struct Utterance: Identifiable, Equatable {
     /// Why it could not play when it arrived ("busy", "microphone"); nil when it was spoken.
     let skipped: String?
     let heardAt: Double?
+    /// "approval": a tab announcing it waits for the user.
+    let kind: String?
+    /// The user's own voice reply to a tab, saved by the app after it was sent.
+    let fromUser: Bool
 
     init?(_ json: [String: Any]) {
         guard let id = json["id"] as? String, let wav = json["wav"] as? String else { return nil }
@@ -30,6 +34,8 @@ struct Utterance: Identifiable, Equatable {
         duration = json["duration"] as? Double ?? 0
         skipped = (json["skipped"] as? String)?.nonEmpty
         heardAt = json["heard_at"] as? Double
+        kind = (json["kind"] as? String)?.nonEmpty
+        fromUser = json["from_user"] as? Bool ?? false
     }
 
     var unheard: Bool { skipped != nil && heardAt == nil }
@@ -53,6 +59,10 @@ struct Session: Identifiable {
     var folder: String { cwd.isEmpty ? "" : URL(fileURLWithPath: cwd).lastPathComponent }
     var path: String { cwd.replacingOccurrences(of: NSHomeDirectory(), with: "~") }
     var spokeAt: Double { state["last_spoken_at"] as? Double ?? 0 }
+    /// Picked for this tab in the menu bar.
+    var chosenVoice: String? { (state["voice"] as? String)?.nonEmpty }
+    /// The voice it speaks with: the chosen one, or the one Brain Speak handed it.
+    var voice: String? { chosenVoice ?? (state["auto_voice"] as? String)?.nonEmpty }
     var activeAt: Double { max(spokeAt, state["seen_at"] as? Double ?? 0) }
     var busy: Bool { (state["status"] as? String) == "busy" }
     var title: String {

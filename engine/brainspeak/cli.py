@@ -2,6 +2,7 @@
 
   brain-speak say "text" [--session-id ID] [--voice af_heart] [--background] [--output file.m4a]
   brain-speak register [--event session|prompt] < hook-payload.json   (Claude Code / Codex hook)
+  brain-speak notify < hook-payload.json                               (Claude Code Notification hook)
   brain-speak quiet|unquiet --session-id ID
   brain-speak voices | status
   brain-speak mcp                                                      (stdio MCP server with a `speak` tool)
@@ -11,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -64,10 +66,11 @@ def cmd_say(args: argparse.Namespace) -> dict:
     allowed, reason = state.speech_status(session_id)
     if not allowed:
         return {"status": "suppressed", "reason": reason}
+    kind = getattr(args, "kind", None)
     if args.background:
         forward = ["say", text, "--tts", args.tts] + (["--session-id", session_id] if session_id else []) + (["--voice", args.voice] if args.voice else [])
-        return background(forward)
-    return speech.speak(text, session_id, voice=args.voice, backend=args.tts)
+        return background(forward + (["--kind", kind] if kind else []))
+    return speech.speak(text, session_id, voice=args.voice, backend=args.tts, kind=kind)
 
 
 QUIET_PROMPTS = {"quiet this session", "mute this session"}
@@ -97,6 +100,35 @@ def cmd_register(args: argparse.Namespace) -> dict:
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}}
 
 
+APPROVAL_NOTIFICATIONS = {"permission_prompt", "elicitation_dialog"}
+
+
+def approval_text(message: str, cwd: str | None) -> str:
+    """"Claude needs your permission to use Bash" said as "azelify needs your permission to use Bash." """
+    project = Path(cwd or "").name.replace("-", " ").replace("_", " ").strip() or "An agent"
+    sentence = re.sub(r"^Claude( Code)?\b", project, " ".join(message.split())) or f"{project} is waiting for you"
+    return sentence if sentence.endswith((".", "!", "?")) else sentence + "."
+
+
+def cmd_notify(_: argparse.Namespace) -> dict:
+    """Claude Code's Notification hook: say out loud that a tab is waiting for the user's approval or input."""
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        return {}
+    if not isinstance(payload, dict) or not payload.get("session_id"):
+        return {}
+    message = str(payload.get("message") or "")
+    kind = payload.get("notification_type") or ("permission_prompt" if "permission" in message.lower() else "")
+    if kind not in APPROVAL_NOTIFICATIONS:
+        return {}
+    session_id = str(payload["session_id"])
+    state.remember_session(session_id, cwd=payload.get("cwd"), transcript=payload.get("transcript_path"))
+    if not state.speech_status(session_id)[0]:
+        return {}
+    return background(["say", approval_text(message, payload.get("cwd")), "--session-id", session_id, "--kind", "approval"])
+
+
 def cmd_status(_: argparse.Namespace) -> dict:
     saved = history.items()
     return {"home": str(state.home()), "app_running": state.app_alive(), "settings": state.settings(),
@@ -117,11 +149,13 @@ def main(argv: list[str] | None = None) -> int:
     say.add_argument("--tts", choices=("auto", "kokoro", "say"), default="auto")
     say.add_argument("--background", action="store_true", help="return at once; speech plays in a detached process")
     say.add_argument("--output", help="write .wav/.m4a/.mp4 and play nothing")
+    say.add_argument("--kind", choices=("approval",), help="an agent waiting for the user: waits for the speaker, never skipped as a duplicate")
     register = sub.add_parser("register", help="hook: record the session's tab, folder and title from a JSON payload on stdin")
     register.add_argument("--event", choices=("session", "prompt", "stop"), default="session")
     register.add_argument("--remind", action="store_true", help="also return context telling the model to use the speak tool")
     for name in ("quiet", "unquiet"):
         sub.add_parser(name).add_argument("--session-id", required=True)
+    sub.add_parser("notify", help="hook: speak a Claude Code Notification (approval or input needed) from a JSON payload on stdin")
     sub.add_parser("voices", help="Kokoro voices in the local model cache")
     sub.add_parser("status")
     sub.add_parser("mcp", help="run the stdio MCP server")
@@ -136,6 +170,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command in {"quiet", "unquiet"}:
         state.set_quiet(args.session_id, args.command == "quiet")
         result = {"session_id": args.session_id, "quiet": args.command == "quiet"}
+    elif args.command == "notify":
+        result = cmd_notify(args)
     elif args.command == "voices":
         result = {"voices": tts.voices()}
     elif args.command == "status":

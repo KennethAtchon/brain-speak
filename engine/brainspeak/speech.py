@@ -7,6 +7,8 @@
 - The same text from the same session within DUPLICATE_SECONDS is spoken once.
 - Every update is saved as a WAV; the newest twenty stay for replay.
 - When the menu-bar app is running it plays the audio (pause, seek, speed); otherwise afplay does.
+- An approval request (kind "approval": a tab is waiting for the user) is never a duplicate and waits up
+  to URGENT_WAIT_SECONDS for the speaker instead of being skipped, since the agent is stuck until heard.
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ HANDOFF_SECONDS = 3  # the app must pick a request up this fast, or afplay plays
 MIN_LIMIT_SECONDS = 120
 MAX_LIMIT_SECONDS = 20 * 60
 SPOKEN_WORDS_PER_SECOND = 2.2
+URGENT_WAIT_SECONDS = 60
 
 
 def time_limit(text: str, seconds: float = 0) -> float:
@@ -35,24 +38,24 @@ def time_limit(text: str, seconds: float = 0) -> float:
     return min(MAX_LIMIT_SECONDS, max(MIN_LIMIT_SECONDS, words / SPOKEN_WORDS_PER_SECOND * 1.5 + 30, seconds * 1.5 + 30))
 
 
-def speak(text: str, session_id: str | None = None, *, voice: str | None = None, backend: str = "auto") -> dict:
+def speak(text: str, session_id: str | None = None, *, voice: str | None = None, backend: str = "auto",
+          kind: str | None = None) -> dict:
     text = " ".join(text.split())
     if not text:
         return {"status": "failed", "reason": "empty-text"}
     allowed, reason = state.speech_status(session_id)
     if not allowed:
         return {"status": "suppressed", "reason": reason}
-    if repeated(text, session_id):
+    urgent = kind == "approval"
+    if not urgent and repeated(text, session_id):
         return {"status": "suppressed", "reason": "duplicate-update"}
     folder = state.home()
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / "playback.lock").open("a+") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            item = record(text, session_id, voice=voice, backend=backend, skipped="busy")
+        if not take_turn(lock, URGENT_WAIT_SECONDS if urgent else 0):
+            item = record(text, session_id, voice=voice, backend=backend, kind=kind, skipped="busy")
             return {"status": "suppressed", "reason": "speech-busy", "saved": item["id"]}
-        item = record(text, session_id, voice=voice, backend=backend)
+        item = record(text, session_id, voice=voice, backend=backend, kind=kind)
         if session_id:
             state.update_session(session_id, last_spoken_at=time.time())
         limit = time_limit(text, item["duration"])
@@ -60,6 +63,19 @@ def speak(text: str, session_id: str | None = None, *, voice: str | None = None,
         if result is None:
             result = play_with_afplay(item, limit)
         return result | {"id": item["id"], "backend": item["backend"]}
+
+
+def take_turn(lock, wait: float) -> bool:
+    """Take the speaker, waiting up to `wait` seconds for the current update to finish."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(POLL_SECONDS)
 
 
 def repeated(text: str, session_id: str | None) -> bool:
@@ -79,11 +95,12 @@ def spoken_text(text: str, info: dict, settings: dict) -> str:
     return f"{project}: {text}" if settings.get("announce") and project else text
 
 
-def record(text: str, session_id: str | None, *, voice: str | None, backend: str, skipped: str | None = None) -> dict:
+def record(text: str, session_id: str | None, *, voice: str | None, backend: str, kind: str | None = None,
+           skipped: str | None = None) -> dict:
     """Synthesize the update into the history folder and save it (skipped: why it could not play)."""
     settings = state.settings()
     info = state.session(session_id)
-    voice = voice or settings["voice"]
+    voice = voice or state.voice_for(session_id, settings, tts.voices())
     item_id = history.new_id()
     wav = history.folder() / f"{item_id}.wav"
     used = tts.synthesize(spoken_text(text, info, settings), wav, voice, backend)
@@ -94,6 +111,8 @@ def record(text: str, session_id: str | None, *, voice: str | None, backend: str
     }
     if skipped:
         item["skipped"] = skipped
+    if kind:
+        item["kind"] = kind
     history.save(item)
     history.prune()
     state.prune_sessions()

@@ -7,7 +7,7 @@ import SwiftUI
 enum Snapshot {
     static func render(to url: URL, page: Store.Page) {
         let player = Player()
-        let store = Store(player: player)
+        let store = Store(player: player, conversation: Conversation())
         store.fixture = true
         store.page = page
         let now = Date().timeIntervalSince1970

@@ -33,7 +33,20 @@ Most "make Claude talk" tools read every reply aloud. Brain Speak is built for r
 - **Holds speech while you talk**: when an app is recording from the microphone (a call, dictation), new
   updates are saved as skipped instead of played over you. Optional: say the project name first, so you
   can tell tabs apart by ear.
-- **Shortcuts anywhere**: ⌃⌥P pause/resume, ⌃⌥. stop, ⌃⌥R replay the latest, ⌃⌥S play skipped.
+- **Talk back.** When an update from a Claude Code tab finishes, Brain Speak chimes and listens for five
+  seconds. Answer out loud and your words are transcribed by [OpenWhispr](https://github.com/OpenWhispr/openwhispr)'s
+  local model, shown for a moment (Cancel or ⌃⌥. to drop them), then typed into that tab as its next prompt,
+  so you can go back and forth without touching the keyboard. ⌃⌥V replies to the newest update at any time.
+  It never types into a tab showing an approval prompt (Return there would approve it), and it does not
+  listen while another app is recording, such as OpenWhispr dictation. Your replies are saved with the updates.
+- **A voice per tab**: each open tab speaks with its own Kokoro voice (your main voice first), so you can
+  tell agents apart by ear. Right-click a tab to pick its voice; turn it off in the gear menu.
+- **Approval alerts**: when Claude Code stops to ask permission, you hear "azelify needs your permission to
+  use Bash." It waits for the current update rather than being skipped (Notification hook).
+- **Fast**: Kokoro stays loaded in a small background server, so an update is ready in a fraction of a
+  second instead of reloading the model each time (about 2.5 s); it exits after 30 idle minutes.
+- **Shortcuts anywhere**: ⌃⌥P pause/resume, ⌃⌥. stop (or cancel a reply), ⌃⌥R replay the latest, ⌃⌥S play
+  skipped, ⌃⌥V reply by voice.
 - **Local and free.** Kokoro-82M through [MLX-Audio](https://github.com/Blaizzy/mlx-audio) on Apple Silicon,
   macOS `say` as the fallback. No API keys, nothing leaves your Mac.
 
@@ -74,12 +87,13 @@ claude mcp add brain-speak -- /path/to/brain-speak/bin/brain-speak mcp
 {
   "hooks": {
     "SessionStart": [{ "hooks": [{ "type": "command", "command": "/path/to/brain-speak/bin/brain-speak register --event session --remind" }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/path/to/brain-speak/bin/brain-speak register --event prompt --remind" }] }]
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/path/to/brain-speak/bin/brain-speak register --event prompt --remind" }] }],
+    "Notification": [{ "matcher": "permission_prompt|elicitation_dialog", "hooks": [{ "type": "command", "command": "/path/to/brain-speak/bin/brain-speak notify" }] }]
   }
 }
 ```
 
-`--remind` tells the model to use the `speak` tool and passes its session id. Typing "quiet this session"
+`--remind` tells the model to use the `speak` tool and passes its session id; `notify` speaks approval requests. Typing "quiet this session"
 or "voice on" as a prompt mutes or unmutes that tab.
 
 **Codex**: `codex mcp add brain-speak -- /path/to/brain-speak/bin/brain-speak mcp`. Codex sets
@@ -114,6 +128,10 @@ stale progress never piles up and nothing is lost. Each tab can be muted on its 
 
 **Which voices?** All Kokoro voices in your local model (American and British English and more), picked in
 the menu bar. Playback speed 0.8× to 2×.
+
+**Can I answer by voice?** Yes, with OpenWhispr installed and its local model selected (it runs the
+transcription server Brain Speak uses). macOS asks once for microphone access. Replies go to Claude Code
+tabs in iTerm2 or Terminal; turn the mic button in the popover off to stop listening after updates.
 
 **Linux or Windows?** The engine is portable Python; the menu-bar app and the defaults (`say`, `afplay`) are macOS only for now.
 

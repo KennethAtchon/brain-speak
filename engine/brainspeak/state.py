@@ -28,6 +28,9 @@ CLOSED_KEEP = 12  # at most this many closed tabs are kept
 ORPHAN_KEEP_SECONDS = 86400  # session files with no session id (left by older hooks)
 DIGEST_KEEP_SECONDS = 300  # duplicate suppression looks back this far
 AGENT_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "opencode.exe": "OpenCode"}
+# Voices handed to tabs in order, so tabs can be told apart by ear: Kokoro's best-graded voices, alternating
+# between female and male and American and British. The user's own voice always comes first.
+VOICE_POOL = ("af_heart", "am_michael", "bf_emma", "am_fenrir", "af_bella", "bm_george", "af_nicole", "am_puck", "af_aoede", "bm_fable")
 LAUNCH_ENV_PREFIXES = ("CLAUDE_CODE_EXPERIMENTAL_",)  # feature flags a session needs again when it is resumed
 SESSION_FLAGS = {"--resume", "--continue", "--print", "--session-id", "--fork-session", "--session"}
 TITLE_TAIL_BYTES = 2_000_000  # Claude appends its tab title ("ai-title") to the transcript; read only the tail
@@ -166,6 +169,28 @@ def session(session_id: str | None) -> dict:
 def update_session(session_id: str, **values) -> None:
     path = state_path("sessions", session_id)
     write_state(path, read_state(path) | {"session_id": session_id} | values)
+
+
+def voice_for(session_id: str | None, settings: dict, available: list[str]) -> str:
+    """The voice a tab speaks with: the one picked for it in the menu bar; otherwise, with voice_per_tab on,
+    the first pool voice no other open tab is using, kept for the tab's life (a /clear keeps it)."""
+    main = settings["voice"]
+    entry = session(session_id)
+    if entry.get("voice"):
+        return entry["voice"]
+    if not session_id or not settings.get("voice_per_tab", True):
+        return main
+    if entry.get("auto_voice"):
+        return entry["auto_voice"]
+    others = [read_state(path) for path in (home() / "sessions").glob("*.json")]
+    others = [other for other in others if other.get("session_id") not in {None, session_id} and pid_alive(other.get("pid"))]
+    same_tab = [other for other in others if entry.get("pid") and other.get("pid") == entry.get("pid")]
+    inherited = next((other.get("voice") or other.get("auto_voice") for other in same_tab if other.get("voice") or other.get("auto_voice")), None)
+    taken = {other.get("voice") or other.get("auto_voice") for other in others if other not in same_tab}
+    pool = [main] + [name for name in VOICE_POOL if name != main and (not available or name in available)]
+    chosen = inherited or next((name for name in pool if name not in taken), main)
+    update_session(session_id, auto_voice=chosen)
+    return chosen
 
 
 def speech_status(session_id: str | None) -> tuple[bool, str]:

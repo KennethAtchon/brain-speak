@@ -17,18 +17,24 @@ final class Store: ObservableObject {
     @Published var speed = 1.0
     @Published var announce = false
     @Published var holdForMic = true
+    @Published var conversationOn = true
+    @Published var voicePerTab = true
     @Published var page = Page.recent
     @Published var showAllRecent = false
     @Published var showClosed = false
     @Published var expanded: Set<String> = []
     @Published var now = Date()
     let player: Player
+    let conversation: Conversation
     private let titles = ClaudeTitles()
     private var tabNames: [String: String] = [:]
     private static let scriptQueue = DispatchQueue(label: "brain-speak.applescript")
     var fixture = false
 
-    init(player: Player) { self.player = player }
+    init(player: Player, conversation: Conversation) {
+        self.player = player
+        self.conversation = conversation
+    }
 
     var unheard: [Utterance] { history.filter(\.unheard) }
     /// Everything except the unheard skipped updates, which Recent pins above the rest.
@@ -51,8 +57,11 @@ final class Store: ObservableObject {
         assign(\.speed, settings["speed"] as? Double ?? 1.0)
         assign(\.announce, settings["announce"] as? Bool ?? false)
         assign(\.holdForMic, settings["hold_for_mic"] as? Bool ?? true)
+        assign(\.conversationOn, settings["conversation"] as? Bool ?? true)
+        assign(\.voicePerTab, settings["voice_per_tab"] as? Bool ?? true)
         player.speed = speed
         player.holdForMic = holdForMic
+        conversation.enabled = conversationOn
         let loaded = History.load()
         if loaded != history { history = loaded }
         loadVoices()
@@ -99,6 +108,14 @@ final class Store: ObservableObject {
         if let latest = history.first { player.play(latest) }
     }
 
+    /// The newest update a voice reply can go to: from a Claude Code tab, not an approval or the user's own.
+    var replyTarget: Utterance? {
+        let shown = player.current.map { [$0] } ?? []
+        return (shown + history).first(where: Conversation.canReply)
+    }
+
+    func replyByVoice() { conversation.reply(to: replyTarget) }
+
     func copyText(_ item: Utterance) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(item.text, forType: .string)
@@ -121,13 +138,43 @@ final class Store: ObservableObject {
         for tab in tabs { setQuiet(tab, quiet) }
     }
 
-    func setVoice(_ name: String) { voice = name; writeSettings() }
+    /// A new main voice also re-deals the voices handed to tabs, so the first tab to speak gets the new one.
+    func setVoice(_ name: String) {
+        voice = name
+        writeSettings()
+        forEachSessionFile { state in state.removeValue(forKey: "auto_voice") }
+    }
+
     func setSpeed(_ value: Double) { speed = value; player.speed = value; writeSettings() }
     func setAnnounce(_ on: Bool) { announce = on; writeSettings() }
     func setHoldForMic(_ on: Bool) { holdForMic = on; player.holdForMic = on; writeSettings() }
+    func setConversation(_ on: Bool) { conversationOn = on; conversation.enabled = on; writeSettings(); if !on { conversation.cancel() } }
+    func setVoicePerTab(_ on: Bool) { voicePerTab = on; writeSettings() }
+
+    /// The voice one tab speaks with (nil: let Brain Speak hand it one).
+    func setTabVoice(_ tab: Tab, _ name: String?) {
+        for member in tab.members {
+            var state = Files.read(member.file).merging(member.state.filter { ["session_id", "pid", "tty", "agent", "cwd", "title"].contains($0.key) }) { old, _ in old }
+            state["voice"] = name
+            state.removeValue(forKey: "auto_voice")
+            Files.write(state, member.file)
+        }
+        refresh()
+    }
+
+    private func forEachSessionFile(_ change: (inout [String: Any]) -> Void) {
+        let folder = Files.root.appendingPathComponent("sessions")
+        for file in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where file.pathExtension == "json" {
+            var state = Files.read(file)
+            let before = state as NSDictionary
+            change(&state)
+            if !before.isEqual(to: state) { Files.write(state, file) }
+        }
+    }
 
     private func writeSettings() {
-        let values: [String: Any] = ["voice": voice, "speed": (speed * 100).rounded() / 100, "announce": announce, "hold_for_mic": holdForMic]
+        let values: [String: Any] = ["voice": voice, "speed": (speed * 100).rounded() / 100, "announce": announce, "hold_for_mic": holdForMic,
+                                     "conversation": conversationOn, "voice_per_tab": voicePerTab]
         Files.write(Files.read(Files.settings).merging(values) { $1 }, Files.settings)
     }
 

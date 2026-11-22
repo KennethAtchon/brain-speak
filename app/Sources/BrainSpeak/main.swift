@@ -7,7 +7,8 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let player = Player()
-    lazy var store = Store(player: player)
+    let conversation = Conversation()
+    lazy var store = Store(player: player, conversation: conversation)
     var status: NSStatusItem!
     let popover = NSPopover()
     var hosting: NSHostingController<PopoverView>!
@@ -24,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController = hosting
         popover.behavior = .transient
         popover.appearance = NSAppearance(named: .darkAqua)
+        conversation.busyChanged = { [weak self] busy in self?.player.listening = busy }
+        player.liveUpdateFinished = { [weak self] item in self?.conversation.updateFinished(item) }
         store.refresh()
         player.heartbeat()
         registerShortcuts()
@@ -41,7 +44,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func everySecond() {
         player.heartbeat()
-        let micInUse = store.holdForMic && Microphone.inUseByAnApp()
+        let recording = Microphone.inUseByAnApp()
+        if recording { conversation.microphoneTaken() }
+        let micInUse = store.holdForMic && recording
         if micInUse != player.micInUse { player.micInUse = micInUse }
         if popover.isShown { store.refresh() } else { store.tick() }
     }
@@ -49,15 +54,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func registerShortcuts() {
         Hotkeys.shared.register([
             .init(keyCode: kVK_ANSI_P, key: "P") { [weak self] in self?.player.togglePause() },
-            .init(keyCode: kVK_ANSI_Period, key: ".") { [weak self] in self?.player.stop() },
+            .init(keyCode: kVK_ANSI_Period, key: ".") { [weak self] in
+                if self?.conversation.busy == true { self?.conversation.cancel() } else { self?.player.stop() }
+            },
             .init(keyCode: kVK_ANSI_R, key: "R") { [weak self] in self?.store.replayLatest() },
             .init(keyCode: kVK_ANSI_S, key: "S") { [weak self] in self?.store.playUnheard() },
+            .init(keyCode: kVK_ANSI_V, key: "V") { [weak self] in self?.store.replyByVoice() },
         ])
     }
 
     func updateIcon() {
         guard let button = status.button else { return }
-        let symbol = player.status == .playing ? "waveform" : (player.paused ? "pause.circle" : "waveform")
+        let symbol = conversation.busy ? "mic.fill" : player.status == .playing ? "waveform" : (player.paused ? "pause.circle" : "waveform")
         if button.image?.name() != symbol {
             let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Brain Speak")
             image?.setName(symbol)
