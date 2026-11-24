@@ -1,5 +1,7 @@
 # Brain Speak: make your terminal talk to you
 
+[![KennethAtchon/brain-speak MCP server](https://glama.ai/mcp/servers/KennethAtchon/brain-speak/badges/score.svg)](https://glama.ai/mcp/servers/KennethAtchon/brain-speak)
+
 **Text-to-speech for Claude Code, Codex and OpenCode on macOS.** Your AI coding agent says short updates out
 loud ("the build passed", "I need your answer on the schema") in a natural local voice, so you can look away
 from the terminal. Run five agent tabs at once and they take turns through one speaker. A menu-bar popover
