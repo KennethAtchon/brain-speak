@@ -1,6 +1,6 @@
-"""The rules a user relies on: one voice at a time, busy updates saved as skipped (with audio) instead of lost,
-quiet tabs silent, duplicates spoken once, twenty updates kept with unheard skipped ones pruned last, closed tabs
-forgotten, and afplay taking over when the app is not listening."""
+"""The rules a user relies on: one voice at a time, every update waits its turn and only a mute silences, a pause
+holds one update and never the next, quiet tabs silent, duplicates spoken once, twenty updates kept with unheard
+skipped ones pruned last, closed tabs forgotten, and afplay taking over when the app quits."""
 import fcntl
 import json
 import os
@@ -46,14 +46,21 @@ class SpeechRules(unittest.TestCase):
         self.env.stop()
         self.home.cleanup()
 
-    def test_speech_while_busy_is_saved_as_skipped_with_its_audio(self):
+    def test_an_update_waits_for_the_speaker_and_plays_when_it_is_free(self):
         state.home().mkdir(parents=True, exist_ok=True)
-        with (state.home() / "playback.lock").open("a+") as held:
+        held = (state.home() / "playback.lock").open("a+")
+        fcntl.flock(held, fcntl.LOCK_EX)
+        threading.Timer(0.5, held.close).start()
+        self.assertEqual(speech.speak("A second update", "tab-a")["status"], "completed")
+
+    def test_an_update_that_waits_too_long_is_saved_for_later_with_its_audio(self):
+        state.home().mkdir(parents=True, exist_ok=True)
+        with (state.home() / "playback.lock").open("a+") as held, mock.patch.object(speech, "TURN_WAIT_SECONDS", 0.3):
             fcntl.flock(held, fcntl.LOCK_EX)
             result = speech.speak("A second update", "tab-a")
         self.assertEqual(result["reason"], "speech-busy")
         [saved] = history.items()
-        self.assertEqual((saved["text"], saved["skipped"], saved["session_id"]), ("A second update", "busy", "tab-a"))
+        self.assertEqual((saved["text"], saved["skipped"], saved["session_id"]), ("A second update", "waited", "tab-a"))
         self.assertTrue(Path(saved["wav"]).exists())
         self.assertTrue(history.unheard(saved))
 
@@ -76,6 +83,45 @@ class SpeechRules(unittest.TestCase):
         self.assertEqual(kept[0]["text"], "Update 24")
         self.assertNotIn("Heard it", [item["text"] for item in kept])
         self.assertEqual(len(list(history.folder().glob("*.wav"))), history.HISTORY_KEEP - 1)
+
+    def test_a_new_update_is_kept_when_twenty_unheard_ones_fill_the_history(self):
+        for index in range(history.HISTORY_KEEP):
+            history.save({"id": f"0-missed-{index:02d}", "text": f"Missed {index}", "skipped": "busy", "created_at": index + 1, "wav": ""})
+        speech.speak("Fresh update", "tab-g")
+        texts = [item["text"] for item in history.items()]
+        self.assertEqual(texts[0], "Fresh update")
+        self.assertEqual(len(texts), history.HISTORY_KEEP)
+        self.assertNotIn("Missed 0", texts)
+
+    def test_a_paused_update_gives_the_speaker_to_the_next_and_stays_in_history(self):
+        requests = state.home() / "requests"
+
+        def app_pauses_what_it_is_handed():
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                for request in requests.glob("*.json"):
+                    item = json.loads(request.read_text())
+                    request.unlink()
+                    paused = item["text"].startswith("Pause me")
+                    state.write_state(state.home() / "playback.json", {"id": item["id"], "status": "paused" if paused else "finished", "player": "app"})
+                time.sleep(0.05)
+
+        for index in range(history.HISTORY_KEEP):
+            history.save({"id": f"0-missed-{index:02d}", "text": f"Missed {index}", "skipped": "busy", "created_at": index + 1, "wav": ""})
+        with mock.patch.object(state, "app_alive", return_value=True):
+            threading.Thread(target=app_pauses_what_it_is_handed, daemon=True).start()
+            first = speech.speak("Pause me halfway, please.", "tab-i")
+            second = speech.speak("The next update still plays.", "tab-i")
+        self.assertEqual(first["status"], "paused")
+        self.assertEqual(second["status"], "completed")
+        self.assertIn("Pause me halfway, please.", [item["text"] for item in history.items()])
+
+    def test_a_pause_holds_only_the_update_it_names(self):
+        state.write_state(state.home() / "control.json", {"paused": True, "id": "first"})
+        self.assertTrue(state.paused_for("first"))
+        self.assertFalse(state.paused_for("next"))
+        state.write_state(state.home() / "control.json", {"paused": True})
+        self.assertFalse(state.paused_for("first"))
 
     def test_announce_says_the_project_but_saves_the_update_as_written(self):
         state.write_state(state.home() / "settings.json", {"announce": True})
@@ -138,10 +184,6 @@ class SpeechRules(unittest.TestCase):
         threading.Timer(0.5, held.close).start()
         self.assertEqual(speech.speak("Here is the answer you asked for.", "tab-h")["status"], "completed")
         self.assertEqual(history.items()[0]["kind"], "answer")
-        state.update_session("tab-h", conversation_until=time.time() - 1)
-        with (state.home() / "playback.lock").open("a+") as busy:
-            fcntl.flock(busy, fcntl.LOCK_EX)
-            self.assertEqual(speech.speak("A later progress note.", "tab-h")["reason"], "speech-busy")
 
     def test_a_running_warm_kokoro_is_used_instead_of_loading_the_model(self):
         state.home().mkdir(parents=True, exist_ok=True)
@@ -164,11 +206,24 @@ class SpeechRules(unittest.TestCase):
         cold.assert_not_called()
         self.assertTrue(output.exists())
 
-    def test_afplay_plays_when_the_app_does_not_pick_the_request_up(self):
-        with mock.patch.object(state, "app_alive", return_value=True), mock.patch.object(speech, "HANDOFF_SECONDS", 0.3):
+    def test_an_update_waits_while_the_app_holds_it_and_afplay_plays_only_when_the_app_quits(self):
+        requests = state.home() / "requests"
+
+        def app_takes_it_late():
+            time.sleep(0.6)
+            for request in requests.glob("*.json"):
+                item = json.loads(request.read_text())
+                request.unlink()
+                state.write_state(state.home() / "playback.json", {"id": item["id"], "status": "finished", "player": "app"})
+
+        with mock.patch.object(state, "app_alive", return_value=True):
+            threading.Thread(target=app_takes_it_late, daemon=True).start()
+            held = speech.speak("Held a moment, then played", "tab-e")
+        self.assertEqual((held["status"], held["player"]), ("completed", "app"))
+        with mock.patch.object(state, "app_alive", side_effect=[True, False, False]):
             result = speech.speak("Nobody is listening", "tab-e")
         self.assertEqual(result["player"], "afplay")
-        self.assertEqual(list((state.home() / "requests").glob("*.json")), [])
+        self.assertEqual(list(requests.glob("*.json")), [])
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 Layout (default ~/Library/Application Support/Brain Speak/voice, override with BRAIN_SPEAK_HOME):
   sessions/<sha256(id)>.json  one agent session: tab (pid, tty), agent, folder, title, quiet, skipped updates
-  control.json                global pause, written by the app
+  control.json                the pause of one utterance ({paused, id}), written by the app
   settings.json               voice, speed, announce and hold_for_mic, written by the app
   voices.json                 the Kokoro voices in the local model, for the app's picker
   playback.json               what is playing now, written by whoever plays
@@ -191,6 +191,12 @@ def voice_for(session_id: str | None, settings: dict, available: list[str]) -> s
     chosen = inherited or next((name for name in pool if name not in taken), main)
     update_session(session_id, auto_voice=chosen)
     return chosen
+
+
+def paused_for(item_id: str) -> bool:
+    """Whether the user paused this utterance. A pause names one update, so it never holds the next one."""
+    control = read_state(home() / "control.json")
+    return bool(control.get("paused")) and control.get("id") == item_id
 
 
 def speech_status(session_id: str | None) -> tuple[bool, str]:

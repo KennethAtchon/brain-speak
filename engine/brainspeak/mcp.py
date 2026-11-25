@@ -12,8 +12,8 @@ SPEAK = {
     "name": "speak",
     "description": ("Say a short spoken update out loud on the user's Mac. Use it for meaningful replies and progress, "
                     "one call per update, in plain spoken sentences (no markdown, code or paths). Returns at once. "
-                    "An update that arrives while another is playing is saved for the user to hear later; quiet "
-                    "and duplicate updates are suppressed by design. Never retry."),
+                    "An update that arrives while another is playing, or while one is paused, waits its turn and plays "
+                    "next; only a muted tab is silent, and a duplicate update is spoken once. Never retry."),
     "inputSchema": {
         "type": "object",
         "properties": {

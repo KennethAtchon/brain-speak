@@ -1,16 +1,16 @@
 """One speaker for many agents. The rules users rely on:
 
-- One utterance at a time. Speech that arrives while another plays is not played over it and not
-  queued behind it (a queue of stale progress updates is worse than silence): it is saved as skipped,
-  with its audio, for the user to hear when they choose (history.py).
-- A quiet session never speaks and saves nothing; muting a session mid-sentence stops it.
-- The same text from the same session within DUPLICATE_SECONDS is spoken once.
+- Only an explicit mute silences: a muted (quiet) session, or Mute all, never speaks and saves nothing,
+  and muting a session mid-sentence stops it (Ken 2026-11-25: "if I pause something, that doesn't mean I
+  don't want updates, that's what mute all is for").
+- One utterance at a time, and every update waits its turn: behind the one playing, while the user answers
+  by voice, or while the app holds for the microphone. Pausing one update pauses that update alone; it gives
+  the speaker to the next. Only an update still waiting after TURN_WAIT_SECONDS is saved for later instead.
+- The same text from the same session within DUPLICATE_SECONDS is spoken once (an approval never counts).
 - Every update is saved as a WAV; the newest twenty stay for replay.
 - When the menu-bar app is running it plays the audio (pause, seek, speed); otherwise afplay does.
-- An approval request (kind "approval": a tab is waiting for the user) is never a duplicate and waits up
-  to URGENT_WAIT_SECONDS for the speaker instead of being skipped, since the agent is stuck until heard.
-  So does a tab's answer while the user is talking with it by voice (kind "answer": the app sets the
-  session's conversation_until when it types a voice reply into the tab).
+- An approval request (kind "approval") or a tab's answer while the user talks with it by voice (kind
+  "answer": the app sets the session's conversation_until) also ends a replay the user started.
 """
 from __future__ import annotations
 
@@ -27,11 +27,10 @@ from . import history, state, tts
 
 POLL_SECONDS = 0.2
 DUPLICATE_SECONDS = state.DIGEST_KEEP_SECONDS
-HANDOFF_SECONDS = 3  # the app must pick a request up this fast, or afplay plays it
 MIN_LIMIT_SECONDS = 120
 MAX_LIMIT_SECONDS = 20 * 60
 SPOKEN_WORDS_PER_SECOND = 2.2
-URGENT_WAIT_SECONDS = 60
+TURN_WAIT_SECONDS = 20 * 60  # an update waits this long for the speaker, then is saved for later; only a mute silences
 
 
 def time_limit(text: str, seconds: float = 0) -> float:
@@ -50,14 +49,13 @@ def speak(text: str, session_id: str | None = None, *, voice: str | None = None,
         return {"status": "suppressed", "reason": reason}
     if not kind and state.session(session_id).get("conversation_until", 0) > time.time():
         kind = "answer"
-    urgent = kind in {"approval", "answer"}
     if kind != "approval" and repeated(text, session_id):
         return {"status": "suppressed", "reason": "duplicate-update"}
     folder = state.home()
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / "playback.lock").open("a+") as lock:
-        if not take_turn(lock, URGENT_WAIT_SECONDS if urgent else 0):
-            item = record(text, session_id, voice=voice, backend=backend, kind=kind, skipped="busy")
+        if not take_turn(lock, TURN_WAIT_SECONDS):
+            item = record(text, session_id, voice=voice, backend=backend, kind=kind, skipped="waited")
             return {"status": "suppressed", "reason": "speech-busy", "saved": item["id"]}
         item = record(text, session_id, voice=voice, backend=backend, kind=kind)
         if session_id:
@@ -124,7 +122,8 @@ def record(text: str, session_id: str | None, *, voice: str | None, backend: str
 
 
 def hand_to_app(item: dict, limit: float) -> dict | None:
-    """Give the utterance to the menu-bar app and wait until it finishes, stops or replaces it."""
+    """Give the utterance to the menu-bar app and wait until it finishes, stops, replaces it or the user pauses it.
+    A paused update gives the speaker back: the app keeps it to resume, and the next update plays."""
     request = state.home() / "requests" / f"{item['id']}.json"
     state.write_state(request, item)
     handed = time.monotonic()
@@ -133,18 +132,25 @@ def hand_to_app(item: dict, limit: float) -> dict | None:
         time.sleep(POLL_SECONDS)
         playback = state.read_state(state.home() / "playback.json")
         if request.exists():
-            if time.monotonic() - handed > HANDOFF_SECONDS:
+            # The app leaves a request waiting while another update plays, the user answers by voice or holds for
+            # the microphone; it only stops taking requests when it quits.
+            if not state.app_alive():
                 request.unlink(missing_ok=True)
-                return None  # the app is not listening; afplay plays it instead
+                return None  # the app quit; afplay plays it instead
+            if time.monotonic() - handed > TURN_WAIT_SECONDS:
+                request.unlink(missing_ok=True)
+                history.save(history.read(item["id"]) | {"skipped": "waited"})
+                return {"status": "suppressed", "reason": "speech-busy", "saved": item["id"], "player": "app"}
             continue
         started = started or time.monotonic()
-        if history.read(item["id"]).get("skipped"):
-            return {"status": "suppressed", "reason": "app-held", "player": "app"}  # the app saved it as skipped
+        skipped = history.read(item["id"]).get("skipped")
+        if skipped:
+            return {"status": "suppressed", "reason": "app-held", "skipped": skipped, "player": "app"}  # the app saved it as skipped
         if playback.get("id") == item["id"]:
             if playback.get("status") in {"finished", "stopped"}:
                 return {"status": "completed" if playback["status"] == "finished" else "cancelled", "player": "app"}
             if playback.get("status") == "paused":
-                started += POLL_SECONDS  # paused time does not count against the limit
+                return {"status": "paused", "player": "app"}
         elif time.monotonic() - started > 2:
             return {"status": "cancelled", "reason": "replaced", "player": "app"}
         if not state.app_alive():
@@ -163,7 +169,7 @@ def play_with_afplay(item: dict, limit: float) -> dict:
     started, paused, paused_at = time.monotonic(), False, 0.0
     try:
         while process.poll() is None:
-            wanted = bool(state.read_state(state.home() / "control.json").get("paused"))
+            wanted = state.paused_for(item["id"])
             if wanted != paused:
                 os.killpg(process.pid, signal.SIGSTOP if wanted else signal.SIGCONT)
                 if wanted:

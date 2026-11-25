@@ -42,10 +42,17 @@ def read(item_id: str) -> dict:
 
 
 def prune(keep: int = HISTORY_KEEP) -> None:
-    """Keep `keep` updates. Past that, delete heard ones oldest first; unheard skipped ones go last."""
+    """Keep `keep` updates. Past that, delete heard ones oldest first; unheard skipped ones go last. Never the
+    newest update (it is about to be spoken, and the app marks it skipped or heard after this) or the one playing
+    or paused now (a paused one cut off by a newer update is kept as skipped)."""
     found = items()
     excess = max(0, len(found) - keep)
-    for item in sorted(found, key=lambda item: (unheard(item), item.get("created_at", 0)))[:excess]:
+    playback = state.read_state(state.home() / "playback.json")
+    live = {found[0]["id"]} if found else set()
+    if playback.get("status") in {"playing", "paused"}:
+        live.add(playback.get("id"))
+    candidates = [item for item in found if item["id"] not in live]
+    for item in sorted(candidates, key=lambda item: (unheard(item), item.get("created_at", 0)))[:excess]:
         (folder() / f"{item['id']}.json").unlink(missing_ok=True)
         (folder() / f"{item['id']}.wav").unlink(missing_ok=True)
     for audio in folder().glob("*.wav"):

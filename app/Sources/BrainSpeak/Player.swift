@@ -2,12 +2,13 @@ import AVFoundation
 import Foundation
 
 /// Plays what the engine hands over (requests/<id>.json) and what the user replays, one at a time.
-/// It reports to playback.json so the engine knows when an utterance finished, and honours the shared
-/// pause flag in control.json so pause means the same thing whether the app or afplay is playing.
+/// It reports to playback.json so the engine knows when an utterance finished. A pause belongs to the one
+/// utterance the user paused (control.json names it), whether the app or afplay is playing it, so it never
+/// holds the next update: a new one plays, and the paused one is kept as skipped to hear later.
 /// An update handed over while something is already playing, while the user is answering by voice, or
-/// while an app is using the microphone (when holdForMic is on), is not played over it: it is marked
-/// skipped for the user to hear later. An approval request, or the answer to the user's voice reply, is the
-/// exception: it ends a replay, since the agent is stuck, or the user is waiting, until it is heard.
+/// while an app is using the microphone (when holdForMic is on), waits its turn and plays after; only a mute
+/// silences. An approval request, or the answer to the user's voice reply, ends a replay, since the agent is
+/// stuck, or the user is waiting, until it is heard.
 @MainActor
 final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     enum Status: String { case idle, playing, paused, finished, stopped }
@@ -47,9 +48,22 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         start(first, live: false)
     }
 
+    /// Pause or resume the update playing now, in the app or in afplay; the pause names it alone.
     func togglePause() {
-        Files.write(["paused": !(Files.read(Files.control)["paused"] as? Bool ?? false)], Files.control)
+        guard let target = playingId else { return }
+        Files.write(["paused": !Self.pausedFor(target), "id": target], Files.control)
         tick()
+    }
+
+    /// Whether the user paused this utterance. A pause without an id, or naming another update, pauses nothing.
+    static func pausedFor(_ id: String?) -> Bool {
+        let control = Files.read(Files.control)
+        return id != nil && control["paused"] as? Bool == true && control["id"] as? String == id
+    }
+
+    /// The update being played: the app's own, else the one afplay reports.
+    private var playingId: String? {
+        isActive ? current?.id : Files.read(Files.root.appendingPathComponent("playback.json"))["id"] as? String
     }
 
     func stop() {
@@ -70,7 +84,7 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     /// Called ten times a second: take requests, follow the shared pause flag, report progress.
     func tick() {
-        let wanted = Files.read(Files.control)["paused"] as? Bool ?? false
+        let wanted = Self.pausedFor(playingId)
         if wanted != paused { paused = wanted }
         if let audio, let item = current {
             if paused && status == .playing { audio.pause(); status = .paused; report(item, .paused) }
@@ -89,7 +103,12 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     private func start(_ item: Utterance, live: Bool) {
-        if let previous = current, isActive { report(previous, .stopped) }
+        if let previous = current, isActive {
+            report(previous, .stopped)
+            // A paused update cut off by a newer one is kept for later, unheard.
+            if status == .paused { History.mark([previous.id], ["skipped": "paused", "heard_at": NSNull()]) }
+        }
+        if Files.read(Files.control)["paused"] as? Bool == true { Files.write(["paused": false], Files.control) }
         currentIsLive = live
         audio?.stop()
         do {
@@ -104,7 +123,9 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
             duration = player.duration
             position = 0
             bars = Waveform.bars(item.wav, count: 64)
-            if paused { status = .paused } else { player.play(); status = .playing }
+            paused = false
+            player.play()
+            status = .playing
             History.markHeard([item])
             report(item, status)
         } catch {
@@ -118,17 +139,14 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let files = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard let file = files.first else { return }
-        let json = Files.read(file)
-        try? FileManager.default.removeItem(at: file)
-        guard let item = Utterance(json) else { return }
+        guard let item = Utterance(Files.read(file)) else { try? FileManager.default.removeItem(at: file); return }
+        // Nothing is dropped here: the update waits in requests/ (the engine waits with it) while the user answers
+        // by voice, another update plays, or Hold for mic is on and an app is recording. Only a mute silences a tab.
         let urgent = (item.kind == "approval" || item.kind == "answer") && isActive && !currentIsLive
-        let reason = listening ? "busy" : (isActive && !urgent) ? "busy" : (holding ? "microphone" : nil)
-        guard let reason else {
-            queued = []
-            return start(item, live: true)
-        }
-        History.mark([item.id], ["skipped": reason])  // the engine sees this and stops waiting
-        if !queued.isEmpty, let saved = History.load().first(where: { $0.id == item.id }) { queued.append(saved) }
+        if listening || (status == .playing && !urgent) || holding { return }
+        try? FileManager.default.removeItem(at: file)
+        queued = []
+        start(item, live: true)
     }
 
     private func report(_ item: Utterance, _ status: Status) {

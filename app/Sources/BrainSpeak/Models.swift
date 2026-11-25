@@ -42,8 +42,15 @@ struct Utterance: Identifiable, Equatable {
     var folder: String { cwd.isEmpty ? "" : URL(fileURLWithPath: cwd).lastPathComponent }
     var heading: String { [folder, title].filter { !$0.isEmpty }.joined(separator: " · ").nonEmpty ?? "Brain Speak" }
     var source: String { [folder, agent].filter { !$0.isEmpty }.joined(separator: " · ") }
-    var skipLabel: String { skipped == "microphone" ? "Skipped · mic on" : "Skipped" }
-    var skipReason: String { skipped == "microphone" ? "Held because an app was using the microphone" : "Arrived while another update was playing" }
+    var skipLabel: String { skipped == "microphone" ? "Skipped · mic on" : skipped == "paused" ? "Paused" : skipped == "waited" ? "Waited too long" : "Skipped" }
+    var skipReason: String {
+        switch skipped {
+        case "microphone": return "Held because an app was using the microphone"
+        case "paused": return "You paused it, then a newer update played"
+        case "waited": return "Waited 20 minutes for the speaker, so it was saved for later"
+        default: return "Arrived while another update was playing"
+        }
+    }
 }
 
 /// One agent session (a terminal tab), from sessions/<sha256(id)>.json and Claude's live registry.
