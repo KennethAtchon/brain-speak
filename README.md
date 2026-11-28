@@ -2,7 +2,7 @@
 
 [![KennethAtchon/brain-speak MCP server](https://glama.ai/mcp/servers/KennethAtchon/brain-speak/badges/score.svg)](https://glama.ai/mcp/servers/KennethAtchon/brain-speak)
 
-**Text-to-speech for Claude Code, Codex and OpenCode on macOS.** Your AI coding agent says short updates out
+**Text-to-speech for Claude Code, Codex, OpenCode and Gemini (Antigravity CLI) on macOS.** Your AI coding agent says short updates out
 loud ("the build passed", "I need your answer on the schema") in a natural local voice, so you can look away
 from the terminal. Run five agent tabs at once and they take turns through one speaker. A menu-bar popover
 shows who is speaking and what they said, and lets you replay, pause, mute or jump to any tab.
@@ -27,16 +27,16 @@ Most "make Claude talk" tools read every reply aloud. Brain Speak is built for r
 - **Duplicates play once**, and a muted tab never speaks (muting mid-sentence stops it).
 - **Replay the last 20 updates**, with a real waveform, scrubber, ±10 s and speed (0.8×–2×). Recent shows
   the newest five; older ones are pruned with their audio (heard ones first, unheard skipped ones last).
-- **Per-tab control**: every open agent tab is listed by tool (Claude Code / Codex / OpenCode) with its
+- **Per-tab control**: every open agent tab is listed by tool (Claude Code / Codex / OpenCode / Gemini) with its
   status (Speaking, Working, Idle, Muted), its own updates (click the row), its skipped count, a mute switch
   and a button that brings its iTerm2 or Terminal tab to the front.
 - **Resume closed sessions**: tabs closed in the last two days stay listed with a **Resume** button that
-  opens a new terminal tab running `claude --resume` (or `codex resume`, `opencode --session`) in the
+  opens a new terminal tab running `claude --resume` (or `codex resume`, `opencode --session`, `agy --conversation`) in the
   session's folder, with the switches and experimental flags it was started with.
 - **Holds speech while you talk**: when an app is recording from the microphone (a call, dictation), new
   updates wait until it stops instead of playing over you (Hold for mic). Optional: say the project name first, so you
   can tell tabs apart by ear.
-- **Talk back.** When an update from a Claude Code, Codex or OpenCode tab finishes, Brain Speak chimes and
+- **Talk back.** When an update from a Claude Code, Codex, OpenCode or Gemini tab finishes, Brain Speak chimes and
   listens for five seconds. Answer out loud and your words are transcribed by [OpenWhispr](https://github.com/OpenWhispr/openwhispr)'s
   local model, shown for a moment (Cancel or ⌃⌥. to drop them), then typed into that tab as its next prompt,
   so you can go back and forth without touching the keyboard. The agent's answer is never skipped: for five
@@ -67,7 +67,17 @@ Most "make Claude talk" tools read every reply aloud. Brain Speak is built for r
 or from a shell: `claude plugin marketplace add KennethAtchon/brain-speak && claude plugin install brain-speak@brain-speak`.
 Claude can talk right away (through `afplay`); the menu-bar app below adds replay, skipped updates, pause and per-tab mute.
 
-**Menu-bar app and Kokoro voice** (macOS 14+, Swift toolchain from Xcode or Command Line Tools; the engine is plain Python 3):
+**Gemini in the Antigravity CLI (`agy`), one step** (the same `speak` tool, hooks and skill, as an Antigravity plugin):
+
+```bash
+git clone https://github.com/KennethAtchon/brain-speak && agy plugin install ./brain-speak
+```
+
+Its hooks label the tab with its folder and the title Antigravity gives the conversation, show it as Working until
+the turn stops, and tell Gemini to use `speak` (once at the start; again only when you say "quiet this session" or
+"voice on").
+
+**Menu-bar app and Kokoro voice** (macOS 14+ and Xcode, whose Swift builds SwiftUI's macros where the Command Line Tools' does not; the engine is plain Python 3):
 
 ```bash
 git clone https://github.com/KennethAtchon/brain-speak && cd brain-speak
@@ -111,6 +121,19 @@ or "voice on" as a prompt mutes or unmutes that tab.
 { "mcp": { "brain-speak": { "type": "local", "command": ["/path/to/brain-speak/bin/brain-speak", "mcp"] } } }
 ```
 
+**Gemini (Antigravity CLI)** without the plugin: `agy mcp add brain-speak /path/to/brain-speak/bin/brain-speak mcp`, and
+the hooks in `~/.gemini/config/hooks.json`:
+
+```json
+{
+  "brain-speak": {
+    "SessionStart": [{ "command": "/path/to/brain-speak/bin/brain-speak register --event session --remind" }],
+    "PreInvocation": [{ "command": "/path/to/brain-speak/bin/brain-speak register --event prompt --remind" }],
+    "Stop": [{ "command": "/path/to/brain-speak/bin/brain-speak register --event stop" }]
+  }
+}
+```
+
 **Anything else** can shell out: `brain-speak say "text" --session-id <id> --background`.
 
 ## FAQ
@@ -136,8 +159,8 @@ is dropped. Each tab can be muted on its own, or all at once with Mute all.
 the menu bar. Playback speed 0.8× to 2×.
 
 **Can I answer by voice?** Yes, with OpenWhispr installed and its local model selected (it runs the
-transcription server Brain Speak uses). macOS asks once for microphone access. Replies go to Claude Code
-tabs in iTerm2 or Terminal; turn the mic button in the popover off to stop listening after updates.
+transcription server Brain Speak uses). macOS asks once for microphone access. Replies go to Claude Code,
+Codex, OpenCode and Gemini tabs in iTerm2 or Terminal; turn the mic button in the popover off to stop listening after updates.
 
 **Linux or Windows?** The engine is portable Python; the menu-bar app and the defaults (`say`, `afplay`) are macOS only for now.
 
@@ -162,7 +185,8 @@ skipped ones marked), `settings.json` (voice, speed, announce, hold for mic), `c
 whether it or `afplay` plays.
 
 Open tabs come from Claude Code's live session registry (`~/.claude/sessions`) and from each agent process
-still alive on its terminal; a `/clear` keeps the tab's mute.
+still alive on its terminal; a `/clear` keeps the tab's mute. Gemini tabs are told apart by their Antigravity
+conversation id, and their hooks record Working and Idle, which the menu bar shows and voice replies check.
 
 ## Develop
 

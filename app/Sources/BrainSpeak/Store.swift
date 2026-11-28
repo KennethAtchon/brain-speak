@@ -41,7 +41,7 @@ final class Store: ObservableObject {
     var heardHistory: [Utterance] { history.filter { !$0.unheard } }
     var allMuted: Bool { !tabs.isEmpty && tabs.allSatisfy { $0.session.quiet } }
     var groups: [(String, [Tab])] {
-        let order = ["Claude", "Codex", "OpenCode"]
+        let order = ["Claude", "Codex", "OpenCode", "Gemini"]
         let names = Array(Set(tabs.map(\.session.agent))).sorted { (order.firstIndex(of: $0) ?? 9, $0) < (order.firstIndex(of: $1) ?? 9, $1) }
         return names.map { name in (agentGroupName(name), tabs.filter { $0.session.agent == name }) }
     }

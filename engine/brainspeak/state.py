@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -27,13 +28,16 @@ SILENT_CLOSED_KEEP_SECONDS = 3600  # a closed tab that never spoke is forgotten 
 CLOSED_KEEP = 12  # at most this many closed tabs are kept
 ORPHAN_KEEP_SECONDS = 86400  # session files with no session id (left by older hooks)
 DIGEST_KEEP_SECONDS = 300  # duplicate suppression looks back this far
-AGENT_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "opencode.exe": "OpenCode"}
+# The agent CLI's process name, and the name the menu bar shows. agy is Google's Antigravity CLI, which runs Gemini.
+AGENT_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "opencode.exe": "OpenCode", "agy": "Gemini"}
 # Voices handed to tabs in order, so tabs can be told apart by ear: Kokoro's best-graded voices, alternating
 # between female and male and American and British. The user's own voice always comes first.
 VOICE_POOL = ("af_heart", "am_michael", "bf_emma", "am_fenrir", "af_bella", "bm_george", "af_nicole", "am_puck", "af_aoede", "bm_fable")
 LAUNCH_ENV_PREFIXES = ("CLAUDE_CODE_EXPERIMENTAL_",)  # feature flags a session needs again when it is resumed
-SESSION_FLAGS = {"--resume", "--continue", "--print", "--session-id", "--fork-session", "--session"}
+SESSION_FLAGS = {"--resume", "--continue", "--print", "--session-id", "--fork-session", "--session",
+                 "--conversation", "--prompt", "--prompt-interactive", "--new-project"}
 TITLE_TAIL_BYTES = 2_000_000  # Claude appends its tab title ("ai-title") to the transcript; read only the tail
+GEMINI_SUMMARIES = Path.home() / ".gemini/antigravity-cli/conversation_summaries.db"  # agy's conversation titles
 
 
 def home() -> Path:
@@ -134,8 +138,20 @@ def transcript_title(transcript: str | None) -> str | None:
     return None
 
 
+def gemini_title(conversation_id: str) -> str | None:
+    """The title Antigravity gave a Gemini conversation (it names one after the first exchange), from its own index."""
+    if not GEMINI_SUMMARIES.exists():
+        return None
+    try:
+        with sqlite3.connect(f"file:{GEMINI_SUMMARIES}?mode=ro", uri=True, timeout=0.5) as db:
+            row = db.execute("SELECT title FROM conversation_summaries WHERE conversation_id = ?", (conversation_id,)).fetchone()
+    except sqlite3.Error:
+        return None
+    return (row[0] or None) if row else None
+
+
 def remember_session(session_id: str, *, cwd: str | None = None, transcript: str | None = None,
-                     prompt: str | None = None, process: dict | None = None) -> dict:
+                     prompt: str | None = None, process: dict | None = None, title: str | None = None) -> dict:
     """Record which tab a session lives in. A new session in the same agent process (/clear) keeps the tab's mute."""
     path = state_path("sessions", session_id)
     state = read_state(path)
@@ -147,7 +163,7 @@ def remember_session(session_id: str, *, cwd: str | None = None, transcript: str
         update["cwd"] = cwd or os.getcwd()
     if transcript:
         update["transcript"] = transcript
-    title = transcript_title(transcript or state.get("transcript"))
+    title = title or transcript_title(transcript or state.get("transcript"))
     if title:
         update["title"] = title
     if prompt:

@@ -8,6 +8,10 @@ APP="$HOME/Applications/Brain Speak.app"
 LABEL="dev.brainspeak.menu"
 SUPPORT="$HOME/Library/Application Support/Brain Speak"
 
+# SwiftUI's macros (@State) ship with Xcode; the Command Line Tools' Swift 6.4 cannot expand them.
+if [ -z "${DEVELOPER_DIR:-}" ] && [ -d /Applications/Xcode.app ]; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
 (cd "$ROOT/app" && swift build -c release)
 mkdir -p "$APP/Contents/MacOS" "$HOME/Library/LaunchAgents" "$SUPPORT/voice"
 cp "$ROOT/app/.build/release/BrainSpeak" "$APP/Contents/MacOS/BrainSpeak"

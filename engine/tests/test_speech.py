@@ -1,7 +1,9 @@
 """The rules a user relies on: one voice at a time, every update waits its turn and only a mute silences, a pause
 holds one update and never the next, quiet tabs silent, duplicates spoken once, twenty updates kept with unheard
 skipped ones pruned last, closed tabs forgotten, and afplay taking over when the app quits."""
+import argparse
 import fcntl
+import io
 import json
 import os
 import socket
@@ -151,6 +153,30 @@ class SpeechRules(unittest.TestCase):
         words = ["--dangerously-skip-permissions", "--model", "opus", "--resume", "abc", "--verbose", "fix the bug"]
         self.assertEqual(state.launch_args(words), ["--dangerously-skip-permissions"])
         self.assertEqual(state.launch_args(["--permission-mode=auto", "--continue"]), ["--permission-mode=auto"])
+        self.assertEqual(state.launch_args(["--dangerously-skip-permissions", "--conversation=abc", "--new-project"]),
+                         ["--dangerously-skip-permissions"])
+
+    def test_a_gemini_tab_registers_through_its_own_hooks_and_shows_working_until_it_stops(self):
+        def hook(name, **fields):
+            payload = {"conversationId": "conv-1", "workspacePaths": ["/x/azelify"], "cwd": "/x/azelify",
+                       "hookEventName": name, "lastUserInput": "fix the rig", **fields}
+            with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
+                    mock.patch.object(state, "GEMINI_SUMMARIES", Path(self.home.name) / "absent.db"):
+                return cli.cmd_register(argparse.Namespace(event="session", remind=True))
+
+        started = hook("SessionStart")
+        self.assertIn("conv-1", started["injectSteps"][0]["systemMessage"]["systemMessage"])
+        self.assertEqual(hook("PreInvocation", invocationNum=0), {})
+        self.assertEqual((state.session("conv-1")["status"], state.session("conv-1")["last_prompt"]), ("busy", "fix the rig"))
+        self.assertEqual(hook("PreInvocation", invocationNum=1, lastUserInput="quiet this session"), {})
+        self.assertNotIn("quiet", state.session("conv-1"), "a later model call of the same turn is not a new prompt")
+        self.assertEqual(hook("Stop", terminationReason="NO_TOOL_CALL"), {})
+        self.assertEqual(state.session("conv-1")["status"], "idle")
+        muted = hook("PreInvocation", invocationNum=0, lastUserInput="quiet this session")
+        self.assertIn("do not speak", muted["injectSteps"][0]["systemMessage"]["systemMessage"])
+        unmuted = hook("PreInvocation", invocationNum=0, lastUserInput="Voice on.")
+        self.assertFalse(state.session("conv-1")["quiet"])
+        self.assertNotIn("do not speak", unmuted["injectSteps"][0]["systemMessage"]["systemMessage"])
 
     def test_open_tabs_get_different_voices_and_a_cleared_tab_keeps_its_own(self):
         settings = {"voice": "af_heart", "voice_per_tab": True}

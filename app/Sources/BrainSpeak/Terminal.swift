@@ -98,6 +98,7 @@ enum Terminal {
         case "Claude" where UUID(uuidString: id) != nil: resume = ["claude"] + flags + ["--resume", id]
         case "Codex" where UUID(uuidString: id) != nil: resume = ["codex"] + flags + ["resume", id]
         case "OpenCode" where id.hasPrefix("ses_"): resume = ["opencode"] + flags + ["--session", id]
+        case "Gemini" where UUID(uuidString: id) != nil: resume = ["agy"] + flags + ["--conversation=\(id)"]
         default: return nil
         }
         let environment = (session.state["launch_env"] as? [String: String] ?? [:])
@@ -144,34 +145,44 @@ enum Terminal {
         return .typed(Typed(tty: target.tty, sessionId: target.sessionId, wasBusy: target.status == "busy"))
     }
 
-    /// Whether typed words reached the agent: an idle Claude Code tab turns busy, or the words show on its
-    /// screen (a busy tab queues them). A terminal can drop input, for example while a hook is running.
+    /// Whether typed words reached the agent: an idle Claude Code or Gemini tab turns busy, or the words show on
+    /// its screen (a busy tab queues them). A terminal can drop input, for example while a hook is running.
     static func received(_ text: String, _ typed: Typed) async -> Bool {
         let words = String(text.prefix(24))
         for _ in 0..<6 {
             try? await Task.sleep(nanoseconds: 500_000_000)
-            if !typed.wasBusy, ClaudeRegistry.tab(sessionId: typed.sessionId, tty: typed.tty)?.status == "busy" { return true }
+            if !typed.wasBusy, status(sessionId: typed.sessionId, tty: typed.tty) == "busy" { return true }
             if screen(tty: typed.tty)?.contains(words) == true { return true }
         }
         return false
     }
 
     /// The live tab an update came from: Claude Code's registry (which also knows about approval prompts),
-    /// or for Codex and OpenCode the recorded agent process, still alive on the same terminal.
+    /// or for Codex, OpenCode and Gemini the recorded agent process, still alive on the same terminal.
     private static func replyTab(for item: Utterance) -> (tty: String, sessionId: String?, status: String)? {
         if item.agent == "Claude" {
             guard let entry = ClaudeRegistry.tab(sessionId: item.sessionId, tty: item.tty), isTTYName(entry.tty) else { return nil }
             return (entry.tty, entry.sessionId, entry.status)
         }
         guard let id = item.sessionId, isTTYName(item.tty) else { return nil }
-        let pid = Int32(Files.read(Files.sessionFile(id))["pid"] as? Int ?? 0)
-        return liveTTY(pid) == item.tty ? (item.tty, id, "") : nil
+        let saved = Files.read(Files.sessionFile(id))
+        let pid = Int32(saved["pid"] as? Int ?? 0)
+        return liveTTY(pid) == item.tty ? (item.tty, id, saved["status"] as? String ?? "") : nil
+    }
+
+    /// Whether a tab's agent is working ("busy"): Claude Code's registry, else the status the agent's hooks
+    /// record (Gemini's turn start and stop); "" for an agent that records none.
+    private static func status(sessionId: String?, tty: String) -> String {
+        if let entry = ClaudeRegistry.tab(sessionId: sessionId, tty: tty) { return entry.status }
+        guard let sessionId else { return "" }
+        return Files.read(Files.sessionFile(sessionId))["status"] as? String ?? ""
     }
 
     /// Whether a screen ends in an agent's approval prompt: Claude Code ("Do you want to …?" over numbered
-    /// choices), Codex ("Would you like to run …?"), OpenCode (its permission choices) or a [y/N]. The choices
-    /// must be in the last lines, where a live prompt sits, so the same words higher up (an agent quoting a
-    /// prompt in its reply) do not count.
+    /// choices), Codex ("Would you like to run …?"), OpenCode (its permission choices), Gemini in agy ("Allow
+    /// calling this tool?" over "Yes, and always allow …" choices and its "tab Amend" footer) or a [y/N]. The
+    /// choices must be in the last lines, where a live prompt sits, so the same words higher up (an agent
+    /// quoting a prompt in its reply) do not count.
     static func showsApproval(_ screen: String) -> Bool {
         let lines = screen.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let question = lines.suffix(24).joined(separator: "\n")
@@ -182,7 +193,9 @@ enum Terminal {
         let codex = choices.contains("No, and tell Codex what to do differently") || choices.contains("Yes, proceed")
             || (numberedYes && has(question, #"Would you like to (run|make|apply|grant|allow)"#))
         let openCode = choices.contains("Reject permission") || (choices.contains("Allow once") && choices.contains("Reject"))
-        return claude || codex || openCode || has(lines.suffix(3).joined(separator: "\n"), #"\[[yY]/[nN]\]|\([yY]/[nN]\)"#)
+        let gemini = choices.contains("Navigate · tab Amend")
+            || has(lines.suffix(12).joined(separator: "\n"), #"(?m)^([❯›>]\s*)?\d\.\s+(Yes, and always (allow|grant)|No, and always deny|Yes, and use Auto mode)"#)
+        return claude || codex || openCode || gemini || has(lines.suffix(3).joined(separator: "\n"), #"\[[yY]/[nN]\]|\([yY]/[nN]\)"#)
     }
 
     /// The text a terminal tab shows now, nil when no iTerm2 or Terminal tab has that tty.

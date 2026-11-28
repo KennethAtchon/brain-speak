@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// `BrainSpeak --snapshot out.png [agents]` renders the popover with sample data at 2x (the Recent page,
-/// or the Agents page with one tab and the closed list open), so the layout can be checked without a live session.
+/// or the Agents page with the Gemini tab and the closed list open), so the layout can be checked without a live session.
 @MainActor
 enum Snapshot {
     static func render(to url: URL, page: Store.Page) {
@@ -24,6 +24,7 @@ enum Snapshot {
             session("bb", "Claude", "azelify", "typography v4", spoke: 12),
             session("ccc", "Codex", "music-video", nil, spoke: 300),
             session("dddd", "OpenCode", "ui-experiments", nil, quiet: true, spoke: 900),
+            session("eeeee", "Gemini", "azelify", "Video Editor Overhaul", busy: true, spoke: 60),
         ]
         store.tabs = sessions.map { Tab(id: $0.id, session: $0, members: [$0]) }
         store.closed = [
@@ -32,7 +33,7 @@ enum Snapshot {
         ]
         store.history = sampleHistory(now: now, home: home)
         if page == .agents {
-            store.expanded = ["a"]
+            store.expanded = ["eeeee"]
             store.showClosed = true
         }
         player.current = store.history.first { $0.id == "r1" }
@@ -54,7 +55,7 @@ enum Snapshot {
         print("snapshot: \(image.width)x\(image.height) → \(url.path)")
     }
 
-    /// Two unheard skipped updates and six spoken ones across the sample tabs.
+    /// Two unheard skipped updates and seven spoken ones across the sample tabs.
     private static func sampleHistory(now: Double, home: String) -> [Utterance] {
         func utterance(_ id: String, _ text: String, _ session: String, _ agent: String, _ folder: String, ago: Double, duration: Double, skipped: String? = nil) -> Utterance {
             var json: [String: Any] = ["id": id, "text": text, "wav": "/dev/null", "session_id": session, "agent": agent,
@@ -68,6 +69,7 @@ enum Snapshot {
             utterance("r1", "Slice 7b is in and the preview test passes.", "bb", "Claude", "azelify", ago: 12, duration: 14),
             utterance("r2", "Notes are saved in marketing studio under docs research.", "a", "Claude", "marketing-studio", ago: 120, duration: 22),
             utterance("r3", "Stress test three passes now; indexing dropped to four seconds.", "dddd", "OpenCode", "ui-experiments", ago: 900, duration: 12),
+            utterance("r7", "The new plan is written; the rig runs in a third of the time.", "eeeee", "Gemini", "azelify", ago: 60, duration: 8),
             utterance("r4", "The new writer is live in local dev and the old one is deleted.", "6f1c2a9e-0000-4000-8000-00000000c1a5", "Claude", "backend", ago: 7200, duration: 16),
             utterance("r5", "Pushed the branch; the PR description lists the three open questions.", "bb", "Claude", "azelify", ago: 9000, duration: 11),
             utterance("r6", "Downloads resumed; two of five files are done.", "ccc", "Codex", "music-video", ago: 12000, duration: 6),

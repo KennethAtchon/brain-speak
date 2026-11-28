@@ -1,10 +1,11 @@
 # Brain Speak
 
-> Make your terminal talk to you: local text-to-speech for AI coding agents (Claude Code, Codex, OpenCode) on macOS. The agent calls a `speak` MCP tool with a short spoken update; one voice is shared across all agent tabs (an update that arrives while another plays waits its turn; only a mute silences one); a menu-bar app replays the last 20 updates, catches you up on skipped ones, mutes tabs and resumes closed sessions. You can answer an update by voice (transcribed by OpenWhispr, typed into the agent's tab), each tab gets its own voice, and approval requests are announced. Free, local Kokoro-82M voice (MLX-Audio) or macOS `say`; no API keys.
+> Make your terminal talk to you: local text-to-speech for AI coding agents (Claude Code, Codex, OpenCode, Gemini in the Antigravity CLI) on macOS. The agent calls a `speak` MCP tool with a short spoken update; one voice is shared across all agent tabs (an update that arrives while another plays waits its turn; only a mute silences one); a menu-bar app replays the last 20 updates, catches you up on skipped ones, mutes tabs and resumes closed sessions. You can answer an update by voice (transcribed by OpenWhispr, typed into the agent's tab), each tab gets its own voice, and approval requests are announced. Free, local Kokoro-82M voice (MLX-Audio) or macOS `say`; no API keys.
 
 Install for Claude Code: `claude plugin marketplace add KennethAtchon/brain-speak && claude plugin install brain-speak@brain-speak`
+Install for Gemini (Antigravity CLI): `git clone https://github.com/KennethAtchon/brain-speak && agy plugin install ./brain-speak`
 
-- [README](https://github.com/KennethAtchon/brain-speak/blob/main/README.md): install, agent setup (Claude Code, Codex, OpenCode), FAQ, how it works
+- [README](https://github.com/KennethAtchon/brain-speak/blob/main/README.md): install, agent setup (Claude Code, Codex, OpenCode, Gemini), FAQ, how it works
 - [AGENTS.md](https://github.com/KennethAtchon/brain-speak/blob/main/AGENTS.md): what to run when a user asks to make their terminal talk
 - [Engine](https://github.com/KennethAtchon/brain-speak/tree/main/engine/brainspeak): Python CLI and stdio MCP server
 - [App](https://github.com/KennethAtchon/brain-speak/tree/main/app): SwiftUI menu-bar popover

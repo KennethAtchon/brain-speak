@@ -36,7 +36,7 @@ final class Conversation: ObservableObject {
         }
     }
 
-    static let agents: Set = ["Claude", "Codex", "OpenCode"]
+    static let agents: Set = ["Claude", "Codex", "OpenCode", "Gemini"]
 
     /// Updates from agent tabs take voice replies; approval announcements and the user's own replies do not.
     static func canReply(_ item: Utterance) -> Bool {

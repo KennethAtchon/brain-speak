@@ -12,6 +12,7 @@ struct AgentBadge: View {
         case "Claude": ("asterisk", Theme.hex(0xE3693E), light ? Theme.hex(0xF6E7E1) : Theme.hex(0x3B3E48))
         case "Codex": ("circle.hexagongrid", Theme.text, Theme.hex(0x3B3E48))
         case "OpenCode": ("chevron.left.forwardslash.chevron.right", Theme.text, Theme.hex(0x3B3E48))
+        case "Gemini": ("sparkle", light ? Theme.hex(0x3D6FD9) : Theme.hex(0x7BA7F7), light ? Theme.hex(0xE4ECFC) : Theme.hex(0x3B3E48))
         default: ("terminal", Theme.text, Theme.hex(0x3B3E48))
         }
         RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)

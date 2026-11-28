@@ -1,7 +1,7 @@
 """brain-speak command line.
 
   brain-speak say "text" [--session-id ID] [--voice af_heart] [--background] [--output file.m4a]
-  brain-speak register [--event session|prompt] < hook-payload.json   (Claude Code / Codex hook)
+  brain-speak register [--event session|prompt|stop] < hook-payload.json   (Claude Code / Codex / Gemini hook)
   brain-speak notify < hook-payload.json                               (Claude Code Notification hook)
   brain-speak quiet|unquiet --session-id ID
   brain-speak voices | status
@@ -77,26 +77,57 @@ QUIET_PROMPTS = {"quiet this session", "mute this session"}
 LOUD_PROMPTS = {"voice on", "resume speech", "unmute this session"}
 
 
+GEMINI_EVENTS = {"SessionStart": "session", "PreInvocation": "prompt", "Stop": "stop"}
+GEMINI_STATUS = {"prompt": "busy", "stop": "idle"}  # the menu bar shows a Gemini tab as Working between the two
+
+
+def hook_event(payload: dict, event: str) -> dict:
+    """One shape for every agent's hook payload. Claude Code and Codex send snake_case keys. Antigravity (Gemini)
+    sends camelCase with the event's own name, and fires PreInvocation before every model call of a turn
+    (invocationNum 0 is the user's prompt), so only that first call counts as a prompt."""
+    if "conversationId" not in payload:
+        return {"session_id": str(payload.get("session_id") or ""), "event": event, "cwd": payload.get("cwd"),
+                "transcript": payload.get("transcript_path"), "prompt": payload.get("prompt") if event == "prompt" else None,
+                "gemini": False, "repeat": False}
+    event = GEMINI_EVENTS.get(str(payload.get("hookEventName")), event)
+    workspaces = payload.get("workspacePaths") or []
+    repeat = event == "prompt" and payload.get("invocationNum", 0) != 0
+    return {"session_id": str(payload.get("conversationId") or ""), "event": event,
+            "cwd": payload.get("cwd") or (workspaces[0] if workspaces else None), "transcript": None,
+            "prompt": payload.get("lastUserInput") if event == "prompt" else None, "gemini": True, "repeat": repeat}
+
+
 def cmd_register(args: argparse.Namespace) -> dict:
     try:
         payload = json.load(sys.stdin)
     except ValueError:
         return {}
-    session_id = str(payload.get("session_id") or "") if isinstance(payload, dict) else ""
-    if not session_id:
+    hook = hook_event(payload, args.event) if isinstance(payload, dict) else {}
+    session_id = hook.get("session_id")
+    if not session_id or hook["repeat"]:
         return {}
-    prompt = payload.get("prompt") if args.event == "prompt" else None
-    state.remember_session(session_id, cwd=payload.get("cwd"), transcript=payload.get("transcript_path"), prompt=prompt)
+    prompt = hook["prompt"]
+    was_quiet = bool(state.session(session_id).get("quiet"))
+    state.remember_session(session_id, cwd=hook["cwd"], transcript=hook["transcript"], prompt=prompt,
+                           title=state.gemini_title(session_id) if hook["gemini"] else None)
+    if hook["gemini"] and hook["event"] in GEMINI_STATUS:
+        state.update_session(session_id, status=GEMINI_STATUS[hook["event"]])
     spoken = str(prompt or "").strip().lower().rstrip(".!")
     if spoken in QUIET_PROMPTS | LOUD_PROMPTS:
         state.set_quiet(session_id, spoken in QUIET_PROMPTS)
-    if not args.remind or args.event not in {"session", "prompt"}:
+    if not args.remind or hook["event"] not in {"session", "prompt"}:
         return {}
-    quiet = state.session(session_id).get("quiet")
+    quiet = bool(state.session(session_id).get("quiet"))
     note = (f"Brain Speak: call the `speak` tool with a short spoken version of meaningful replies and progress "
             f"(session_id {session_id}). Do not retry busy or duplicate suppression."
             + (" This session is quiet; do not speak." if quiet else ""))
-    event = "SessionStart" if args.event == "session" else "UserPromptSubmit"
+    if hook["gemini"]:
+        # Antigravity keeps an injected system message for the rest of the conversation, so Gemini is told once at
+        # the start and again only when a prompt mutes or unmutes its tab.
+        if hook["event"] == "prompt" and quiet == was_quiet:
+            return {}
+        return {"injectSteps": [{"systemMessage": {"systemMessage": note}}]}
+    event = "SessionStart" if hook["event"] == "session" else "UserPromptSubmit"
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": note}}
 
 

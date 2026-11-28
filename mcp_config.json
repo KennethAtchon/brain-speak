@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "brain-speak": {
+      "command": "/bin/sh",
+      "args": [
+        "${PLUGIN_ROOT}/bin/brain-speak",
+        "mcp"
+      ]
+    }
+  }
+}

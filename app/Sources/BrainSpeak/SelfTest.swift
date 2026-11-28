@@ -20,6 +20,26 @@ enum SelfTest {
         expect(Terminal.showsApproval(claudePrompt), "a Claude Code permission prompt blocks typing")
         expect(Terminal.showsApproval(codexPrompt), "a Codex approval prompt blocks typing")
         expect(Terminal.showsApproval("Permission required\n  Allow once   Allow always   Reject"), "an OpenCode permission prompt blocks typing")
+        let geminiPrompt = """
+        ● Called 1 MCP tool (second-brain/brain_speak) (ctrl+o to expand)
+        MCP
+        second-brain/brain_speak
+        Allow calling this tool?
+        > 1. Yes, allow tool call
+          2. Yes, and always allow tool 'second-brain/brain_speak' in this conversation
+          3. Yes, and always allow tool 'second-brain/brain_speak' (Persist to settings.json)
+          4. No, deny tool call
+          5. No, and always deny tool 'second-brain/brain_speak' in this conversation
+          6. No, and always deny tool 'second-brain/brain_speak' (Persist to settings.json)
+
+          ↑/↓ Navigate · tab Amend
+        esc to cancel                                                    auto · Gemini 3.8 Flash · low
+        """
+        let idleGemini = "> Reply with only the word ok.\n\n  ok\n\n>\n? for shortcuts                    auto · Gemini 3.8 Flash · low"
+        expect(Terminal.showsApproval(geminiPrompt), "a Gemini (agy) tool approval blocks typing")
+        expect(Terminal.showsApproval(geminiPrompt.replacingOccurrences(of: "  ↑/↓ Navigate · tab Amend\n", with: "")),
+               "a Gemini approval blocks typing by its choices alone")
+        expect(!Terminal.showsApproval(idleGemini), "an idle Gemini tab takes a reply")
         expect(Terminal.showsApproval("Overwrite file? [y/N]"), "a [y/N] question blocks typing")
         expect(Terminal.showsApproval("Do you want to make this edit to main.swift?\n> 1. Yes\n  2. No"), "a prompt drawn with > still blocks typing")
         expect(!Terminal.showsApproval(idleClaude), "a question in the agent's own reply does not block typing")
@@ -40,6 +60,8 @@ enum SelfTest {
                "Claude resumes with its flags, in its folder")
         expect(Terminal.resumeCommand(session("Codex", uuid))?.hasSuffix("codex resume \(uuid)") == true, "Codex resumes by thread id")
         expect(Terminal.resumeCommand(session("OpenCode", "ses_abc123"))?.hasSuffix("opencode --session ses_abc123") == true, "OpenCode resumes by session id")
+        expect(Terminal.resumeCommand(session("Gemini", uuid, ["launch_args": ["--dangerously-skip-permissions"]]))?
+                   .hasSuffix("agy '--dangerously-skip-permissions' --conversation=\(uuid)") == true, "Gemini resumes by conversation id")
         expect(Terminal.resumeCommand(session("Codex", "codex-1234")) == nil, "a made-up id is not resumed")
 
         failures.forEach { print("FAIL: \($0)") }

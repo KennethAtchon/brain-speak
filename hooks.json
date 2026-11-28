@@ -1,0 +1,25 @@
+{
+  "brain-speak": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./bin/brain-speak register --event session --remind",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./bin/brain-speak register --event prompt --remind",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./bin/brain-speak register --event stop",
+        "timeout": 10
+      }
+    ]
+  }
+}
