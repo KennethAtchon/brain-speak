@@ -1,8 +1,14 @@
+import AudioToolbox
 import AVFoundation
 
-/// One spoken reply from the default microphone, as 16 kHz mono samples (what OpenWhispr's server takes).
+/// One spoken reply from the microphone, as 16 kHz mono samples (what OpenWhispr's server takes).
 /// It waits up to `startWindow` seconds for half a second of speech, then records until 1.2 s of quiet or
 /// 30 s, keeping 0.4 s of lead-in. Shorter or quieter thresholds pick up coughs, keyboards and room noise.
+/// Each reply gets its own AudioQueue, disposed when it ends: it delivers 16 kHz itself, starts no audio output,
+/// and cannot be left holding the microphone. (The AVAudioEngine it replaces crashed installing its tap after a
+/// device change and could stop delivering audio, leaving every update held behind a reply that never ended.)
+/// A reply also ends on a clock, and a Bluetooth headset's microphone is passed over for the Mac's own: opening
+/// it switches the headset to its call profile, which drops every app's sound to telephone quality.
 final class Listener: @unchecked Sendable {
     enum Outcome { case heard([Float]), silence, failed(String) }
 
@@ -15,10 +21,12 @@ final class Listener: @unchecked Sendable {
     private static let maxFrames = 1000  // 30 s, the longest clip OpenWhispr's Cohere model takes in one piece
     private static let calibrationFrames = 8  // the first 0.24 s measures the room
     private static let minimumLevel: Float = 0.012  // RMS below this is never speech
+    private static let bufferBytes: UInt32 = 1_600 * 4  // 0.1 s of float samples per queue buffer
 
-    private let engine = AVAudioEngine()
     private let lock = NSLock()
-    private var converter: AVAudioConverter?
+    private let callbacks = DispatchQueue(label: "brain-speak.listener")
+    private var queue: AudioQueueRef?
+    private var watchdog: DispatchWorkItem?
     private var samples: [Float] = []
     private var levels: [Float] = []
     private var started: Int?
@@ -46,14 +54,33 @@ final class Listener: @unchecked Sendable {
             self.continuation = continuation
             self.onLevel = onLevel
             lock.unlock()
-            let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0,
-                  let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate, channels: 1, interleaved: false),
-                  let converter = AVAudioConverter(from: format, to: target) else { return finish(.failed("No microphone is available.")) }
-            self.converter = converter
-            input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in self?.take(buffer, as: target) }
-            do { try engine.start() } catch { finish(.failed("The microphone could not start: \(error.localizedDescription)")) }
+            var format = AudioStreamBasicDescription(mSampleRate: Self.sampleRate, mFormatID: kAudioFormatLinearPCM,
+                                                     mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+                                                     mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4,
+                                                     mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0)
+            var made: AudioQueueRef?
+            let status = AudioQueueNewInputWithDispatchQueue(&made, &format, 0, callbacks) { [weak self] queue, buffer, _, _, _ in
+                self?.take(buffer, from: queue)
+            }
+            guard status == noErr, let made else { return finish(.failed("No microphone is available.")) }
+            lock.lock()
+            queue = made
+            lock.unlock()
+            if let uid = AudioApps.listeningMicrophone() {
+                var device: CFString? = uid as CFString
+                let set = withUnsafeMutablePointer(to: &device) {
+                    AudioQueueSetProperty(made, kAudioQueueProperty_CurrentDevice, $0, UInt32(MemoryLayout<CFString?>.size))
+                }
+                if set != noErr { NSLog("Brain Speak: cannot listen with %@ (%d); using the default microphone", uid, set) }
+            }
+            for _ in 0..<3 {
+                var buffer: AudioQueueBufferRef?
+                if AudioQueueAllocateBuffer(made, Self.bufferBytes, &buffer) == noErr, let buffer { AudioQueueEnqueueBuffer(made, buffer, 0, nil) }
+            }
+            guard AudioQueueStart(made, nil) == noErr else { return finish(.failed("The microphone could not start.")) }
+            let watchdog = DispatchWorkItem { [weak self] in self?.finishEarly() }
+            self.watchdog = watchdog
+            DispatchQueue.main.asyncAfter(deadline: .now() + startWindow + Double(Self.maxFrames) * 0.03 + 3, execute: watchdog)
         }
     }
 
@@ -65,21 +92,15 @@ final class Listener: @unchecked Sendable {
         finish(outcome)
     }
 
-    private func take(_ buffer: AVAudioPCMBuffer, as target: AVAudioFormat) {
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * target.sampleRate / buffer.format.sampleRate) + 64
-        guard let converter, let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
-        var given = false
-        converter.convert(to: output, error: nil) { _, status in
-            if given { status.pointee = .noDataNow; return nil }
-            given = true
-            status.pointee = .haveData
-            return buffer
-        }
-        guard let channel = output.floatChannelData?[0] else { return }
+    private func take(_ buffer: AudioQueueBufferRef, from queue: AudioQueueRef) {
         lock.lock()
-        let outcome = finished ? nil : advance(Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength))))
+        guard !finished else { return lock.unlock() }
+        let count = Int(buffer.pointee.mAudioDataByteSize) / MemoryLayout<Float>.size
+        let fresh = Array(UnsafeBufferPointer(start: buffer.pointee.mAudioData.assumingMemoryBound(to: Float.self), count: count))
+        let outcome = advance(fresh)
         let (level, speaking) = (levels.last ?? 0, started != nil)
         lock.unlock()
+        AudioQueueEnqueueBuffer(queue, buffer, 0, nil)
         if Date().timeIntervalSince(lastReport) > 0.1, let onLevel {
             lastReport = Date()
             DispatchQueue.main.async { onLevel(level, speaking) }
@@ -128,11 +149,17 @@ final class Listener: @unchecked Sendable {
         let continuation = self.continuation
         self.continuation = nil
         finished = true
+        let queue = self.queue
+        self.queue = nil
         lock.unlock()
         guard let continuation else { return }
-        DispatchQueue.main.async { [engine] in
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
+        DispatchQueue.main.async { [weak self, callbacks] in
+            self?.watchdog?.cancel()
+            self?.watchdog = nil
+            if let queue {
+                AudioQueueStop(queue, true)
+                callbacks.async { AudioQueueDispose(queue, true) }  // after any callback already queued has run
+            }
             continuation.resume(returning: outcome)
         }
     }

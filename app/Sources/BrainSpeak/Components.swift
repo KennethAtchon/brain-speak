@@ -155,12 +155,16 @@ struct WaveformView: View {
     }
 }
 
+/// Seeks once, where the drag ends: every seek restarts the audio output, and a stream of them during a drag
+/// made Bluetooth headphones reconfigure over and over, cutting out every app's sound.
 struct Scrubber: View {
     let progress: Double
     let seek: (Double) -> Void
+    @State private var dragged: Double?
     var body: some View {
         GeometryReader { geometry in
-            let x = geometry.size.width * CGFloat(min(max(progress, 0), 1))
+            let fraction = { (value: DragGesture.Value) in min(max(Double(value.location.x / geometry.size.width), 0), 1) }
+            let x = geometry.size.width * CGFloat(min(max(dragged ?? progress, 0), 1))
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.hex(0x5A5D6A)).frame(height: 3)
                 Capsule().fill(Theme.hex(0xD9DCE6)).frame(width: max(3, x), height: 3)
@@ -168,7 +172,9 @@ struct Scrubber: View {
             }
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { value in seek(Double(value.location.x / geometry.size.width)) })
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { value in dragged = fraction(value) }
+                .onEnded { value in seek(fraction(value)); dragged = nil })
         }
     }
 }

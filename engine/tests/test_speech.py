@@ -211,6 +211,72 @@ class SpeechRules(unittest.TestCase):
         self.assertEqual(speech.speak("Here is the answer you asked for.", "tab-h")["status"], "completed")
         self.assertEqual(history.items()[0]["kind"], "answer")
 
+    def fake_app(self, holding=lambda: False, seconds=6):
+        """Plays (finishes at once) each request it is handed, unless `holding()`; returns the texts in play order."""
+        played, requests = [], state.home() / "requests"
+
+        def run():
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                for request in sorted(requests.glob("*.json")):
+                    if holding():
+                        break
+                    try:
+                        item = json.loads(request.read_text())
+                        request.unlink()  # the app claims a request by deleting it
+                    except (FileNotFoundError, ValueError):
+                        continue
+                    played.append(item["text"])
+                    state.write_state(state.home() / "playback.json", {"id": item["id"], "status": "finished", "player": "app"})
+                time.sleep(0.05)
+
+        threading.Thread(target=run, daemon=True).start()
+        return played
+
+    def test_the_tab_the_user_just_prompted_speaks_before_the_others(self):
+        state.remember_session("talking-to", prompt="what broke?", process={})
+        played, results = self.fake_app(), {}
+        with mock.patch.object(state, "app_alive", return_value=True):
+            other = threading.Thread(target=lambda: results.update(other=speech.speak("Another tab's update", "other-tab")))
+            other.start()
+            time.sleep(0.6)
+            self.assertEqual(played, [], "another tab waits while the user waits on an answer")
+            results["answer"] = speech.speak("The answer you asked for", "talking-to")
+            other.join(5)
+        self.assertEqual(played, ["The answer you asked for", "Another tab's update"])
+        self.assertEqual((results["answer"]["status"], results["other"]["status"]), ("completed", "completed"))
+
+    def test_an_update_waiting_in_the_app_steps_back_for_the_prompted_tab(self):
+        hold = threading.Event()
+        hold.set()
+        played, results = self.fake_app(holding=hold.is_set), {}
+        with mock.patch.object(state, "app_alive", return_value=True):
+            other = threading.Thread(target=lambda: results.update(other=speech.speak("Held by the microphone", "other-tab")))
+            other.start()
+            time.sleep(0.5)
+            self.assertEqual(len(list((state.home() / "requests").glob("*.json"))), 1)
+            state.remember_session("talking-to", prompt="and the fix?", process={})
+            answer = threading.Thread(target=lambda: results.update(answer=speech.speak("Here is the fix", "talking-to")))
+            answer.start()
+            time.sleep(0.8)
+            hold.clear()  # the user stopped talking
+            answer.join(5)
+            other.join(5)
+        self.assertEqual(played, ["Here is the fix", "Held by the microphone"])
+        self.assertEqual(len([item for item in history.items() if item["text"] == "Held by the microphone"]), 1, "saved once")
+
+    def test_the_floor_ends_when_its_time_is_up_or_the_prompted_tab_is_muted(self):
+        state.remember_session("never-answers", prompt="go", process={})
+        played = self.fake_app()
+        with mock.patch.object(state, "app_alive", return_value=True), mock.patch.object(state, "FLOOR_SECONDS", 0.5):
+            self.assertEqual(speech.speak("After the floor", "other-tab")["status"], "completed")
+        self.assertEqual(played, ["After the floor"])
+        state.update_session("never-answers", last_spoken_at=time.time())
+        self.assertFalse(state.must_wait_for_floor("other-tab"), "an answer ends the floor")
+        state.remember_session("muted-tab", prompt="go", process={})
+        state.set_quiet("muted-tab", True)
+        self.assertFalse(state.must_wait_for_floor("other-tab"))
+
     def test_a_running_warm_kokoro_is_used_instead_of_loading_the_model(self):
         state.home().mkdir(parents=True, exist_ok=True)
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

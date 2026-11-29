@@ -34,8 +34,9 @@ Most "make Claude talk" tools read every reply aloud. Brain Speak is built for r
   opens a new terminal tab running `claude --resume` (or `codex resume`, `opencode --session`, `agy --conversation`) in the
   session's folder, with the switches and experimental flags it was started with.
 - **Holds speech while you talk**: when an app is recording from the microphone (a call, dictation), new
-  updates wait until it stops instead of playing over you (Hold for mic). Optional: say the project name first, so you
-  can tell tabs apart by ear.
+  updates wait until it stops, and five seconds more, instead of playing over you (Hold for mic). After you prompt
+  a tab (typed, dictated or by voice reply), the other tabs wait up to 45 seconds for its answer, so the agent you
+  are talking to answers first. Optional: say the project name first, so you can tell tabs apart by ear.
 - **Talk back.** When an update from a Claude Code, Codex, OpenCode or Gemini tab finishes, Brain Speak chimes and
   listens for five seconds. Answer out loud and your words are transcribed by [OpenWhispr](https://github.com/OpenWhispr/openwhispr)'s
   local model, shown for a moment (Cancel or ⌃⌥. to drop them), then typed into that tab as its next prompt,
@@ -150,7 +151,7 @@ speak when it finishes something meaningful, fails, or needs your input. You hea
 
 **Does it work with several agents at once?** That is what it is for. Updates take turns through one voice:
 an update that arrives while another is playing waits and plays next, so nothing is talked over and nothing
-is dropped. Each tab can be muted on its own, or all at once with Mute all.
+is dropped, and the tab you just prompted answers before the others. Each tab can be muted on its own, or all at once with Mute all.
 
 **Is it free? Does it send my code anywhere?** Free and MIT-licensed. Speech is generated on your Mac
 (Kokoro through MLX-Audio, or macOS `say`). Nothing is sent to a server.
@@ -194,6 +195,7 @@ conversation id, and their hooks record Working and Idle, which the menu bar sho
 python3 -m unittest discover -s engine/tests     # engine rules
 cd app && swift build -c release
 .build/release/BrainSpeak --snapshot /tmp/popover.png   # render the popover with sample data
+.build/release/BrainSpeak --listen-test   # listen once like a voice reply, transcribe through OpenWhispr, type nothing
 ```
 
 `docs/design/mock.png` is the design the popover was built from.

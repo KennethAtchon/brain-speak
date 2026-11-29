@@ -4,7 +4,9 @@
   and muting a session mid-sentence stops it (Ken 2026-11-25: "if I pause something, that doesn't mean I
   don't want updates, that's what mute all is for").
 - One utterance at a time, and every update waits its turn: behind the one playing, while the user answers
-  by voice, or while the app holds for the microphone. Pausing one update pauses that update alone; it gives
+  by voice, or while the app holds for the microphone (and a few seconds after the user stops talking).
+- The tab the user just prompted speaks first: for FLOOR_SECONDS after a prompt, or until that tab answers, other
+  tabs wait, and one already handed to the app but not yet started takes its request back. Pausing one update pauses that update alone; it gives
   the speaker to the next. Only an update still waiting after TURN_WAIT_SECONDS is saved for later instead.
 - The same text from the same session within DUPLICATE_SECONDS is spoken once (an approval never counts).
 - Every update is saved as a WAV; the newest twenty stay for replay.
@@ -53,31 +55,39 @@ def speak(text: str, session_id: str | None = None, *, voice: str | None = None,
         return {"status": "suppressed", "reason": "duplicate-update"}
     folder = state.home()
     folder.mkdir(parents=True, exist_ok=True)
-    with (folder / "playback.lock").open("a+") as lock:
-        if not take_turn(lock, TURN_WAIT_SECONDS):
-            item = record(text, session_id, voice=voice, backend=backend, kind=kind, skipped="waited")
-            return {"status": "suppressed", "reason": "speech-busy", "saved": item["id"]}
-        item = record(text, session_id, voice=voice, backend=backend, kind=kind)
-        if session_id:
-            state.update_session(session_id, last_spoken_at=time.time())
-        limit = time_limit(text, item["duration"])
-        result = hand_to_app(item, limit) if state.app_alive() else None
-        if result is None:
-            result = play_with_afplay(item, limit)
-        return result | {"id": item["id"], "backend": item["backend"]}
-
-
-def take_turn(lock, wait: float) -> bool:
-    """Take the speaker, waiting up to `wait` seconds for the current update to finish."""
-    deadline = time.monotonic() + wait
+    deadline, item = time.monotonic() + TURN_WAIT_SECONDS, None
     while True:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(POLL_SECONDS)
+        with (folder / "playback.lock").open("a+") as lock:
+            if not take_turn(lock, deadline, session_id):
+                if item:
+                    history.save(history.read(item["id"]) | {"skipped": "waited"})
+                else:
+                    item = record(text, session_id, voice=voice, backend=backend, kind=kind, skipped="waited")
+                return {"status": "suppressed", "reason": "speech-busy", "saved": item["id"]}
+            item = item or record(text, session_id, voice=voice, backend=backend, kind=kind)
+            if session_id:
+                state.update_session(session_id, last_spoken_at=time.time())
+            limit = time_limit(text, item["duration"])
+            result = hand_to_app(item, limit, deadline) if state.app_alive() else None
+            if result is None:
+                result = play_with_afplay(item, limit)
+            if result.get("status") != "yielded":
+                return result | {"id": item["id"], "backend": item["backend"]}
+        # The user prompted another tab before this update started: it waits for that answer, then its turn again.
+
+
+def take_turn(lock, deadline: float, session_id: str | None) -> bool:
+    """Take the speaker once it is free and the user is not waiting on another tab's answer, until `deadline`."""
+    while True:
+        if not state.must_wait_for_floor(session_id):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(POLL_SECONDS)
 
 
 def repeated(text: str, session_id: str | None) -> bool:
@@ -121,9 +131,20 @@ def record(text: str, session_id: str | None, *, voice: str | None, backend: str
     return item
 
 
-def hand_to_app(item: dict, limit: float) -> dict | None:
+def withdraw(request: Path) -> bool:
+    """Take a request back before the app starts it. The app claims a request by deleting it, so exactly one side
+    succeeds: False means the app already has it."""
+    try:
+        request.unlink()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def hand_to_app(item: dict, limit: float, deadline: float) -> dict | None:
     """Give the utterance to the menu-bar app and wait until it finishes, stops, replaces it or the user pauses it.
-    A paused update gives the speaker back: the app keeps it to resume, and the next update plays."""
+    A paused update gives the speaker back: the app keeps it to resume, and the next update plays. While the app has
+    not started it, it is taken back ("yielded") when the user prompts another tab, whose answer goes first."""
     request = state.home() / "requests" / f"{item['id']}.json"
     state.write_state(request, item)
     handed = time.monotonic()
@@ -135,10 +156,12 @@ def hand_to_app(item: dict, limit: float) -> dict | None:
             # The app leaves a request waiting while another update plays, the user answers by voice or holds for
             # the microphone; it only stops taking requests when it quits.
             if not state.app_alive():
-                request.unlink(missing_ok=True)
-                return None  # the app quit; afplay plays it instead
-            if time.monotonic() - handed > TURN_WAIT_SECONDS:
-                request.unlink(missing_ok=True)
+                if withdraw(request):
+                    return None  # the app quit; afplay plays it instead
+                continue
+            if state.must_wait_for_floor(item.get("session_id")) and withdraw(request):
+                return {"status": "yielded"}
+            if time.monotonic() > deadline and withdraw(request):
                 history.save(history.read(item["id"]) | {"skipped": "waited"})
                 return {"status": "suppressed", "reason": "speech-busy", "saved": item["id"], "player": "app"}
             continue

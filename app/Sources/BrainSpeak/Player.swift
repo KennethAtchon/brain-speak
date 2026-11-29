@@ -8,7 +8,8 @@ import Foundation
 /// An update handed over while something is already playing, while the user is answering by voice, or
 /// while an app is using the microphone (when holdForMic is on), waits its turn and plays after; only a mute
 /// silences. An approval request, or the answer to the user's voice reply, ends a replay, since the agent is
-/// stuck, or the user is waiting, until it is heard.
+/// stuck, or the user is waiting, until it is heard. Nothing starts within settleSeconds of the user talking
+/// (another app stopped recording, or a voice reply ended), so an update never cuts in as they finish.
 @MainActor
 final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     enum Status: String { case idle, playing, paused, finished, stopped }
@@ -20,20 +21,26 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var bars: [Float] = []
     @Published var startedAt = Date()
     @Published private(set) var paused = false
-    @Published var micInUse = false
+    @Published var micInUse = false { didSet { if oldValue && !micInUse { userSpoke() } } }
     @Published private(set) var queued: [Utterance] = []
+    static let settleSeconds = 5.0
+    private var quietSince = Date.distantPast
+    private var stalledTicks = 0
     var holdForMic = true
     /// The user is answering an update by voice (Conversation).
     var listening = false
     /// Called when an update the engine handed over plays to its end (not a replay, not stopped).
     var liveUpdateFinished: ((Utterance) -> Void)?
-    var speed = 1.0 { didSet { audio?.rate = Float(speed) } }
+    var speed = 1.0 { didSet { if speed != oldValue { audio?.rate = Float(speed) } } }
     private var audio: AVAudioPlayer?
     private var lastReport = Date.distantPast
     private var currentIsLive = false
 
     var isActive: Bool { status == .playing || status == .paused }
-    var holding: Bool { holdForMic && micInUse }
+    var holding: Bool { (holdForMic && micInUse) || Date().timeIntervalSince(quietSince) < Self.settleSeconds }
+
+    /// The user just stopped talking: updates wait settleSeconds before one starts.
+    func userSpoke() { quietSince = Date() }
 
     /// Play one update now, ending whatever was playing and any catch-up queue.
     func play(_ item: Utterance) {
@@ -93,6 +100,13 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
             if isActive, let session = item.sessionId, Files.read(Files.sessionFile(session))["quiet"] as? Bool == true {
                 stop()  // muted mid-sentence
             }
+            // An output device change (headphones switching, unplugged) can stop the audio without the finished
+            // callback; left "playing", every later update would wait behind it until the app was killed.
+            stalledTicks = status == .playing && !audio.isPlaying ? stalledTicks + 1 : 0
+            if stalledTicks >= 15 {
+                NSLog("Brain Speak: playback of %@ stopped by itself; moving on", item.id)
+                ended(item, naturally: false)
+            }
         }
         takeRequest()
         if let item = current, isActive, Date().timeIntervalSince(lastReport) > 0.5 { report(item, status) }
@@ -124,12 +138,13 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
             position = 0
             bars = Waveform.bars(item.wav, count: 64)
             paused = false
-            player.play()
+            guard player.play() else { throw CocoaError(.featureUnsupported) }
             status = .playing
             History.markHeard([item])
             report(item, status)
         } catch {
             NSLog("Brain Speak: cannot play %@: %@", item.wav.path, error.localizedDescription)
+            status = .finished
             report(item, .finished)
         }
     }
@@ -144,7 +159,8 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         // by voice, another update plays, or Hold for mic is on and an app is recording. Only a mute silences a tab.
         let urgent = (item.kind == "approval" || item.kind == "answer") && isActive && !currentIsLive
         if listening || (status == .playing && !urgent) || holding { return }
-        try? FileManager.default.removeItem(at: file)
+        // Deleting the request claims it; when that fails the engine took it back (the user prompted another tab).
+        guard (try? FileManager.default.removeItem(at: file)) != nil else { return }
         queued = []
         start(item, live: true)
     }
@@ -158,13 +174,19 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in
-            guard player === self.audio, let item = self.current else { return }
-            self.status = .finished
-            self.position = self.duration
-            self.report(item, .finished)
-            if !self.queued.isEmpty { return self.start(self.queued.removeFirst(), live: false) }
-            if self.currentIsLive && flag { self.liveUpdateFinished?(item) }
+            guard player === self.audio, let item = self.current, self.status == .playing else { return }
+            self.ended(item, naturally: flag)
         }
+    }
+
+    /// The update reached its end (or its audio stopped by itself): report it, then play the next queued one.
+    private func ended(_ item: Utterance, naturally: Bool) {
+        stalledTicks = 0
+        status = .finished
+        position = duration
+        report(item, .finished)
+        if !queued.isEmpty { return start(queued.removeFirst(), live: false) }
+        if currentIsLive && naturally { liveUpdateFinished?(item) }
     }
 }
 

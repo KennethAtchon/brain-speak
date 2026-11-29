@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let popover = NSPopover()
     var hosting: NSHostingController<PopoverView>!
     var timers: [Timer] = []
+    private var iconSymbol = ""
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -25,7 +26,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController = hosting
         popover.behavior = .transient
         popover.appearance = NSAppearance(named: .darkAqua)
-        conversation.busyChanged = { [weak self] busy in self?.player.listening = busy }
+        conversation.busyChanged = { [weak self] busy in
+            guard let self else { return }
+            player.listening = busy
+            if !busy, conversation.phase != .idle { player.userSpoke() }  // a reply was heard (not a silent window)
+        }
         player.liveUpdateFinished = { [weak self] item in self?.conversation.updateFinished(item) }
         store.refresh()
         player.heartbeat()
@@ -66,10 +71,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func updateIcon() {
         guard let button = status.button else { return }
         let symbol = conversation.busy ? "mic.fill" : player.status == .playing ? "waveform" : (player.paused ? "pause.circle" : "waveform")
-        if button.image?.name() != symbol {
-            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Brain Speak")
-            image?.setName(symbol)
-            button.image = image
+        // Compared with a stored name: NSImage.setName fails for a second image of the same name, so reading the
+        // name back made this replace the icon (and redraw the menu bar) ten times a second.
+        if iconSymbol != symbol {
+            iconSymbol = symbol
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Brain Speak")
         }
         let unheard = store.unheard.count
         let title = unheard > 0 ? " \(unheard)" : ""
@@ -95,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 let arguments = CommandLine.arguments
 if arguments.contains("--self-test") { exit(SelfTest.run()) }
+if arguments.contains("--listen-test") { exit(MainActor.assumeIsolated { SelfTest.listen() }) }
 if let index = arguments.firstIndex(of: "--check-tab"), index + 1 < arguments.count { exit(SelfTest.checkTab(arguments[index + 1])) }
 if let index = arguments.firstIndex(of: "--snapshot"), index + 1 < arguments.count {
     let page: Store.Page = arguments.contains("agents") ? .agents : .recent

@@ -1,7 +1,7 @@
 """Shared state: one folder of small JSON files that the engine and the menu-bar app both read and write.
 
 Layout (default ~/Library/Application Support/Brain Speak/voice, override with BRAIN_SPEAK_HOME):
-  sessions/<sha256(id)>.json  one agent session: tab (pid, tty), agent, folder, title, quiet, skipped updates
+  sessions/<sha256(id)>.json  one agent session: tab (pid, tty), agent, folder, title, quiet, when last prompted
   control.json                the pause of one utterance ({paused, id}), written by the app
   settings.json               voice, speed, announce and hold_for_mic, written by the app
   voices.json                 the Kokoro voices in the local model, for the app's picker
@@ -22,12 +22,17 @@ import tempfile
 import time
 from pathlib import Path
 
-APP_HEARTBEAT_SECONDS = 5
+# The app's main thread can stall for seconds (a terminal script), so only a long silence or a dead pid means it is gone;
+# taking over with afplay any sooner plays a second voice over the one the app is still playing.
+APP_HEARTBEAT_SECONDS = 20
 CLOSED_KEEP_SECONDS = 2 * 86400  # a closed tab that spoke stays listed (and resumable) this long
 SILENT_CLOSED_KEEP_SECONDS = 3600  # a closed tab that never spoke is forgotten after an hour
 CLOSED_KEEP = 12  # at most this many closed tabs are kept
 ORPHAN_KEEP_SECONDS = 86400  # session files with no session id (left by older hooks)
 DIGEST_KEEP_SECONDS = 300  # duplicate suppression looks back this far
+# After the user prompts a tab (typed, dictated or a voice reply), other tabs wait this long for its answer, so another
+# agent never starts talking the moment the user stops (Ken 2026-11-28: "comes as soon as I'm done").
+FLOOR_SECONDS = 45
 # The agent CLI's process name, and the name the menu bar shows. agy is Google's Antigravity CLI, which runs Gemini.
 AGENT_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "opencode.exe": "OpenCode", "agy": "Gemini"}
 # Voices handed to tabs in order, so tabs can be told apart by ear: Kokoro's best-graded voices, alternating
@@ -168,6 +173,7 @@ def remember_session(session_id: str, *, cwd: str | None = None, transcript: str
         update["title"] = title
     if prompt:
         update["last_prompt"] = " ".join(prompt.split())[:160]
+        update["prompted_at"] = time.time()
     if "quiet" not in state and process.get("pid"):
         siblings = [read_state(other) for other in path.parent.glob("*.json") if other != path]
         siblings = [s for s in siblings if s.get("pid") == process["pid"] and s.get("tty") == process.get("tty") and "quiet" in s]
@@ -219,6 +225,23 @@ def speech_status(session_id: str | None) -> tuple[bool, str]:
     if session(session_id).get("quiet"):
         return False, "quiet-session"
     return True, "allowed"
+
+
+def floor_holders() -> set[str]:
+    """The tabs the user is waiting on: prompted within FLOOR_SECONDS and not yet answered (a muted tab never answers)."""
+    now, holders = time.time(), set()
+    for path in (home() / "sessions").glob("*.json"):
+        entry = read_state(path)
+        prompted = entry.get("prompted_at", 0)
+        if entry.get("session_id") and not entry.get("quiet") and now - prompted < FLOOR_SECONDS and entry.get("last_spoken_at", 0) < prompted:
+            holders.add(entry["session_id"])
+    return holders
+
+
+def must_wait_for_floor(session_id: str | None) -> bool:
+    """Whether this update waits because the user is waiting on another tab's answer."""
+    holders = floor_holders()
+    return bool(holders) and session_id not in holders
 
 
 def set_quiet(session_id: str, quiet: bool) -> None:

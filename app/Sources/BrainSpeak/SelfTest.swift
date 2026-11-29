@@ -69,6 +69,31 @@ enum SelfTest {
         return failures.isEmpty ? 0 : 1
     }
 
+    /// `BrainSpeak --listen-test`: listen once the way a voice reply does (8 s to start talking), then transcribe
+    /// what was heard through OpenWhispr. Nothing is typed anywhere.
+    @MainActor static func listen() -> Int32 {
+        final class Result { var outcome: Listener.Outcome?; var peak: Float = 0; var text = "" }
+        let result = Result()
+        print("listening with \(AudioApps.listeningMicrophone() ?? "the default microphone")…")
+        Task { @MainActor in
+            let outcome = await Listener().record(startWindow: 8) { level, _ in result.peak = max(result.peak, level) }
+            if case .heard(let samples) = outcome { result.text = (try? await Transcriber.transcribe(samples)) ?? "(OpenWhispr did not answer)" }
+            result.outcome = outcome
+        }
+        while result.outcome == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        switch result.outcome {
+        case .heard(let samples):
+            print(String(format: "heard %.1f s (peak level %.3f): %@", Double(samples.count) / Listener.sampleRate, result.peak, result.text))
+            return 0
+        case .failed(let message):
+            print("failed: \(message)")
+            return 1
+        default:
+            print(String(format: "silence (peak level %.3f)", result.peak))
+            return 2
+        }
+    }
+
     /// `BrainSpeak --check-tab ttys003`: what a voice reply would find in that tab right now.
     static func checkTab(_ tty: String) -> Int32 {
         guard let screen = Terminal.screen(tty: tty) else { print("unreadable: no iTerm2 or Terminal tab on \(tty)"); return 1 }
