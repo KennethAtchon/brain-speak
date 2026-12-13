@@ -22,6 +22,10 @@ final class Store: ObservableObject {
     @Published var installed: [String: Bool] = ["kokoro": true]
     /// The look (Theme.all: Brain Speak's own or one of OpenCode's), settings.json "theme".
     @Published var theme = "brainspeak"
+    /// The popover's arrangement (Layout: classic, deck, mixer, spotlight), settings.json "layout".
+    @Published var layout = "classic"
+    /// Spotlight's reply target: the tab ⌘1–⌘4 picked (nil: the newest that can take a reply).
+    @Published var target: String?
     @Published var speed = 1.0
     @Published var announce = false
     @Published var holdForMic = true
@@ -65,6 +69,7 @@ final class Store: ObservableObject {
         assign(\.engine, settings["engine"] as? String == "qwen" ? "qwen" : "kokoro")
         assign(\.qwenVoice, settings["qwen_voice"] as? String ?? "ryan")
         if Theme.use(settings["theme"] as? String ?? "brainspeak") { theme = Theme.id }
+        assign(\.layout, Layout(rawValue: settings["layout"] as? String ?? "")?.rawValue ?? "classic")
         assign(\.speed, settings["speed"] as? Double ?? 1.0)
         assign(\.announce, settings["announce"] as? Bool ?? false)
         assign(\.holdForMic, settings["hold_for_mic"] as? Bool ?? true)
@@ -174,6 +179,11 @@ final class Store: ObservableObject {
         forEachSessionFile { state in state.removeValue(forKey: auto) }
     }
 
+    func setLayout(_ id: String) {
+        layout = Layout(rawValue: id)?.rawValue ?? "classic"
+        writeSettings()
+    }
+
     func setTheme(_ id: String) {
         Theme.use(id)
         theme = Theme.id
@@ -215,7 +225,7 @@ final class Store: ObservableObject {
     }
 
     private func writeSettings() {
-        let values: [String: Any] = ["voice": voice, "engine": engine, "qwen_voice": qwenVoice, "theme": theme, "speed": (speed * 100).rounded() / 100,
+        let values: [String: Any] = ["voice": voice, "engine": engine, "qwen_voice": qwenVoice, "theme": theme, "layout": layout, "speed": (speed * 100).rounded() / 100,
                                      "announce": announce, "hold_for_mic": holdForMic, "conversation": conversationOn, "voice_per_tab": voicePerTab]
         Files.write(Files.read(Files.settings).merging(values) { $1 }, Files.settings)
     }

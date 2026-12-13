@@ -13,6 +13,20 @@ struct PopoverView: View {
     @ObservedObject var player: Player
 
     var body: some View {
+        Group {
+            switch Layout(rawValue: store.layout) ?? .classic {
+            case .classic: classic
+            case .deck: DeckLayout(store: store, player: player)
+            case .mixer: MixerLayout(store: store, player: player)
+            case .spotlight: SpotlightLayout(store: store, player: player)
+            }
+        }
+        .background(Theme.background)
+        .environment(\.colorScheme, .dark)
+        .id("\(store.theme)|\(store.layout)")  // a new theme or layout redraws everything
+    }
+
+    private var classic: some View {
         VStack(alignment: .leading, spacing: 0) {
             Header(store: store, player: player)
                 .frame(height: 51)
@@ -37,9 +51,6 @@ struct PopoverView: View {
         }
         .padding(.horizontal, margin)
         .frame(width: popoverWidth)
-        .background(Theme.background)
-        .environment(\.colorScheme, .dark)
-        .id(store.theme)  // a new theme redraws everything in its colours
     }
 }
 
@@ -117,6 +128,9 @@ func settingsMenu(store: Store, player: Player) -> [MenuItem] {
         MenuItem(title: "Qwen", detail: store.installed["qwen"] == true ? "expressive, streams" : "run brain-speak setup --qwen",
                  checked: store.engine == "qwen") { store.setEngine("qwen") },
         MenuItem(title: "Look", header: true) {},
+        MenuItem(title: "Layout", detail: (Layout(rawValue: store.layout) ?? .classic).name) {
+            Dropdown.shared.reopen(layoutMenu(store: store))
+        },
         MenuItem(title: "Theme", detail: Theme.all.first { $0.id == store.theme }?.name ?? "Brain Speak") {
             Dropdown.shared.reopen(themeMenu(store: store))
         },

@@ -28,6 +28,11 @@ Most "make Claude talk" tools read every reply aloud. Brain Speak is built for r
 - **Duplicates play once**, and a muted tab never speaks (muting mid-sentence stops it).
 - **Replay the last 20 updates**, with a real waveform, scrubber, ±10 s and speed (0.8×–2×). Recent shows
   the newest five; older ones are pruned with their audio (heard ones first, unheard skipped ones last).
+- **Four layouts**, picked under Look in the gear menu: **Classic** (player, Recent and Agents), **Command Deck** (a
+  wide two-pane view: the voice thread with your last answer and the skipped queue beside an agent switchboard with
+  tabs waiting on you pinned on top), **Studio Mixer** (the update playing over a grid of agent tiles, their state in
+  their borders) and **Spotlight** (keyboard first: ⌘1–⌘4 pick the tab your voice reply goes to, and one voice timeline
+  replaces the Recent and Agents split).
 - **Themes**: Brain Speak's own look or any of OpenCode's 33 themes (Catppuccin, Dracula, Gruvbox, Nord, Tokyo Night,
   Orng and more, imported from OpenCode's MIT-licensed theme files by `scripts/import-opencode-themes.py`), picked in
   the gear menu; every dropdown is Brain Speak's own, a short scrolling list that opens on your current choice.
@@ -222,7 +227,8 @@ conversation id, and their hooks record Working and Idle, which the menu bar sho
 ```bash
 python3 -m unittest discover -s engine/tests     # engine rules
 cd app && swift build -c release
-.build/release/BrainSpeak --snapshot /tmp/popover.png   # render the popover with sample data
+.build/release/BrainSpeak --snapshot /tmp/popover.png [agents] [deck|mixer|spotlight] [--theme orng]   # the popover with sample data
+.build/release/BrainSpeak --snapshot-menu /tmp/menus.png   # the dropdowns
 .build/release/BrainSpeak --listen-test   # listen once like a voice reply, transcribe through OpenWhispr, type nothing
 ```
 

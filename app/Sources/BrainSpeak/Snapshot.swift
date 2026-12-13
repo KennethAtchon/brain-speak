@@ -1,15 +1,17 @@
 import AppKit
 import SwiftUI
 
-/// `BrainSpeak --snapshot out.png [agents]` renders the popover with sample data at 2x (the Recent page,
+/// `BrainSpeak --snapshot out.png [agents] [deck|mixer|spotlight] [--theme id]` renders the popover with sample data at 2x (the Recent page,
 /// or the Agents page with the Gemini tab and the closed list open), so the layout can be checked without a live session.
 @MainActor
 enum Snapshot {
-    static func render(to url: URL, page: Store.Page) {
+    static func render(to url: URL, page: Store.Page, layout: String = "classic") {
         let player = Player()
         let store = Store(player: player, conversation: Conversation())
         store.fixture = true
         store.page = page
+        store.layout = layout
+        store.theme = Theme.id
         let now = Date().timeIntervalSince1970
         let home = NSHomeDirectory()
         func session(_ id: String, _ agent: String, _ folder: String, _ title: String?, busy: Bool = false, quiet: Bool = false, spoke: Double = 0) -> Session {
