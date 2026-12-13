@@ -1,10 +1,8 @@
 import AppKit
 import Foundation
 
-/// Voice replies. When an update from a Claude Code tab finishes playing (and conversation is on), Brain Speak
-/// listens for up to five seconds; if the user answers, OpenWhispr transcribes it and, after a short grace
-/// to cancel, the words are typed into that tab as its next prompt. ⌃⌥V does the same at any time for the
-/// newest update's tab. While it listens, new updates are saved as skipped rather than spoken over the user.
+/// Voice replies. After a live update, the user has ten seconds to start talking. OpenWhispr transcribes
+/// the reply, which goes back to the same agent session after a short grace period to cancel.
 @MainActor
 final class Conversation: ObservableObject {
     enum Phase: Equatable {
@@ -17,7 +15,7 @@ final class Conversation: ObservableObject {
         case failed(String, openWhispr: Bool)
     }
 
-    static let startWindow = 5.0
+    static let startWindow = 10.0
     static let manualStartWindow = 8.0
     static let sendGraceNanoseconds: UInt64 = 1_500_000_000
 
@@ -118,15 +116,20 @@ final class Conversation: ObservableObject {
         try? await Task.sleep(nanoseconds: Self.sendGraceNanoseconds)
         guard !Task.isCancelled else { return }
         let folder = item.folder.nonEmpty ?? "the tab"
+        if item.agent == "OpenCode", item.tty.isEmpty {
+            guard let id = item.sessionId, await OpenCodeReply.submit(reply, to: id, in: item.cwd) else {
+                copy(reply)
+                return show(.failed("OpenCode did not confirm receipt. Your reply is copied.", openWhispr: false))
+            }
+            return sent(reply, samples: samples, to: item, sessionId: id)
+        }
         switch Terminal.deliver(reply, to: item) {
         case .typed(let typed):
             guard await Terminal.received(reply, typed) else {
                 copy(reply)
                 return show(.failed("Typed into \(folder), but it did not take it. Your reply is copied.", openWhispr: false))
             }
-            History.saveReply(reply, samples: samples, to: item)
-            if let id = typed.sessionId ?? item.sessionId { Files.awaitAnswer(from: id) }
-            show(.sent("Sent to \(folder): “\(reply)”"))
+            sent(reply, samples: samples, to: item, sessionId: typed.sessionId ?? item.sessionId)
         case .waitingForApproval:
             copy(reply)
             show(.failed("Not sent: \(folder) is showing an approval prompt. Your reply is copied.", openWhispr: false))
@@ -137,6 +140,12 @@ final class Conversation: ObservableObject {
             copy(reply)
             show(.failed("Could not type into \(folder)'s terminal. Your reply is copied.", openWhispr: false))
         }
+    }
+
+    private func sent(_ reply: String, samples: [Float], to item: Utterance, sessionId: String?) {
+        History.saveReply(reply, samples: samples, to: item)
+        if let sessionId { Files.awaitAnswer(from: sessionId) }
+        show(.sent("Sent to \(item.folder.nonEmpty ?? "the tab"): “\(reply)”"))
     }
 
     private func copy(_ text: String) {

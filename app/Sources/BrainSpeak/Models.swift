@@ -19,6 +19,9 @@ struct Utterance: Identifiable, Equatable {
     let kind: String?
     /// The user's own voice reply to a tab, saved by the app after it was sent.
     let fromUser: Bool
+    /// A Qwen update still being made: its samples so far (float32 mono at sampleRate); the WAV follows.
+    let stream: URL?
+    let sampleRate: Double
 
     init?(_ json: [String: Any]) {
         guard let id = json["id"] as? String, let wav = json["wav"] as? String else { return nil }
@@ -36,6 +39,8 @@ struct Utterance: Identifiable, Equatable {
         heardAt = json["heard_at"] as? Double
         kind = (json["kind"] as? String)?.nonEmpty
         fromUser = json["from_user"] as? Bool ?? false
+        stream = (json["stream"] as? String)?.nonEmpty.map { URL(fileURLWithPath: $0) }
+        sampleRate = json["sample_rate"] as? Double ?? Double(json["sample_rate"] as? Int ?? 24000)
     }
 
     var unheard: Bool { skipped != nil && heardAt == nil }
@@ -66,10 +71,10 @@ struct Session: Identifiable {
     var folder: String { cwd.isEmpty ? "" : URL(fileURLWithPath: cwd).lastPathComponent }
     var path: String { cwd.replacingOccurrences(of: NSHomeDirectory(), with: "~") }
     var spokeAt: Double { state["last_spoken_at"] as? Double ?? 0 }
-    /// Picked for this tab in the menu bar.
-    var chosenVoice: String? { (state["voice"] as? String)?.nonEmpty }
-    /// The voice it speaks with: the chosen one, or the one Brain Speak handed it.
-    var voice: String? { chosenVoice ?? (state["auto_voice"] as? String)?.nonEmpty }
+    /// Picked for this tab in the menu bar, for one voice engine (each keeps its own picks).
+    func chosenVoice(_ engine: String) -> String? { (state[engine == "qwen" ? "qwen_voice" : "voice"] as? String)?.nonEmpty }
+    /// The voice it speaks with in that engine: the chosen one, or the one Brain Speak handed it.
+    func voice(_ engine: String) -> String? { chosenVoice(engine) ?? (state[engine == "qwen" ? "qwen_auto_voice" : "auto_voice"] as? String)?.nonEmpty }
     var activeAt: Double { max(spokeAt, state["seen_at"] as? Double ?? 0) }
     var busy: Bool { (state["status"] as? String) == "busy" }
     var title: String {

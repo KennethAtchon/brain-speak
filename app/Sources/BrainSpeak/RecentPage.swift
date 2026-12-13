@@ -134,6 +134,7 @@ struct UpdateRow: View {
             if item.unheard { Button("Mark as Heard") { store.markHeard([item]) } }
             if Conversation.canReply(item) { Button("Reply by Voice") { store.conversation.reply(to: item) } }
             if !item.tty.isEmpty { Button("Show Tab in Terminal") { store.goToTab(item.tty) } }
+            else if item.agent == "OpenCode", OpenCodeApp.installed { Button("Show in OpenCode") { store.show(agent: item.agent, tty: "", cwd: item.cwd) } }
         }
     }
 }

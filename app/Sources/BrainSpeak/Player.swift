@@ -10,6 +10,8 @@ import Foundation
 /// silences. An approval request, or the answer to the user's voice reply, ends a replay, since the agent is
 /// stuck, or the user is waiting, until it is heard. Nothing starts within settleSeconds of the user talking
 /// (another app stopped recording, or a voice reply ended), so an update never cuts in as they finish.
+/// A live update from the Qwen engine arrives as soon as its first audio is made: it is played as it streams in
+/// (LiveStream), and a replay afterwards uses the finished WAV like any other.
 @MainActor
 final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     enum Status: String { case idle, playing, paused, finished, stopped }
@@ -31,8 +33,9 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     var listening = false
     /// Called when an update the engine handed over plays to its end (not a replay, not stopped).
     var liveUpdateFinished: ((Utterance) -> Void)?
-    var speed = 1.0 { didSet { if speed != oldValue { audio?.rate = Float(speed) } } }
+    var speed = 1.0 { didSet { if speed != oldValue { audio?.rate = Float(speed); live?.rate = Float(speed) } } }
     private var audio: AVAudioPlayer?
+    private var live: LiveStream?
     private var lastReport = Date.distantPast
     private var currentIsLive = false
 
@@ -77,6 +80,8 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         queued = []
         guard let item = current, isActive else { return }
         audio?.stop()
+        live?.stop()
+        live = nil
         status = .stopped
         report(item, .stopped)
     }
@@ -84,7 +89,7 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func skipBack(_ seconds: Double = 10) { seek(to: max(0, position - seconds)) }
 
     func seek(to time: Double) {
-        guard let audio else { return }
+        guard let audio, live == nil else { return }  // a stream plays straight through; its replay can seek
         audio.currentTime = min(max(0, time), audio.duration)
         position = audio.currentTime
     }
@@ -93,7 +98,24 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func tick() {
         let wanted = Self.pausedFor(playingId)
         if wanted != paused { paused = wanted }
-        if let audio, let item = current {
+        if let stream = live, let item = current {
+            stream.feed()
+            if paused && status == .playing { stream.pause(); status = .paused; report(item, .paused) }
+            if !paused && status == .paused { stream.resume(); status = .playing; report(item, .playing) }
+            duration = stream.seconds
+            position = stream.position
+            bars = stream.bars(count: 64)
+            if isActive, let session = item.sessionId, Files.read(Files.sessionFile(session))["quiet"] as? Bool == true { stop() }
+            // the whole update has played; an output change that stopped the engine ends it rather than leave it "playing"
+            stalledTicks = status == .playing && (stream.broken || (stream.ended && !stream.advancing)) ? stalledTicks + 1 : 0
+            if status == .playing && (stream.finished || stalledTicks >= 15) {
+                let whole = FileManager.default.fileExists(atPath: item.wav.path)
+                if whole { bars = Waveform.bars(item.wav, count: 64) }
+                live = nil
+                stream.stop()
+                ended(item, naturally: stream.finished)
+            }
+        } else if let audio, let item = current {
             if paused && status == .playing { audio.pause(); status = .paused; report(item, .paused) }
             if !paused && status == .paused { audio.play(); status = .playing; report(item, .playing) }
             if isActive { position = audio.currentTime }
@@ -125,6 +147,23 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         if Files.read(Files.control)["paused"] as? Bool == true { Files.write(["paused": false], Files.control) }
         currentIsLive = live
         audio?.stop()
+        self.live?.stop()
+        self.live = nil
+        if let pcm = item.stream, !FileManager.default.fileExists(atPath: item.wav.path), FileManager.default.fileExists(atPath: pcm.path),
+           let stream = LiveStream(pcm: pcm, sampleRate: item.sampleRate, rate: Float(speed)) {
+            audio = nil
+            self.live = stream
+            current = item
+            startedAt = Date()
+            duration = stream.seconds
+            position = 0
+            bars = []
+            paused = false
+            status = .playing
+            History.markHeard([item])
+            report(item, status)
+            return
+        }
         do {
             let player = try AVAudioPlayer(contentsOf: item.wav)
             player.delegate = self
@@ -217,5 +256,125 @@ enum Waveform {
         let loudest = max(peaks.max() ?? 1, 0.0001)
         peaks = peaks.map { max(0.08, sqrt($0 / loudest)) }
         return peaks
+    }
+}
+
+/// A live update from the Qwen engine: the engine appends float32 mono samples to <id>.pcm as they are made and creates
+/// <id>.pcm.end when nothing more will come. It plays through AVAudioEngine as the file grows, at the user's speed.
+@MainActor
+final class LiveStream {
+    private let engine = AVAudioEngine()
+    private let node = AVAudioPlayerNode()
+    private let pitch = AVAudioUnitTimePitch()
+    private let format: AVAudioFormat
+    private let pcm: URL
+    private var handle: FileHandle?
+    private var offset: UInt64 = 0
+    private var leftover = Data()
+    private var scheduled: AVAudioFramePosition = 0
+    private var played: AVAudioFramePosition = 0
+    private var lastPlayed: AVAudioFramePosition = -1
+    private var peaks: [Float] = []
+    private var observer: NSObjectProtocol?
+    /// The engine said nothing more is coming, and all of it is scheduled.
+    private(set) var ended = false
+    /// The output device changed under it (headphones unplugged): the engine stopped and the rest will not play.
+    private(set) var broken = false
+
+    var rate: Float { get { pitch.rate } set { pitch.rate = newValue } }
+    var seconds: Double { Double(scheduled) / format.sampleRate }
+    var finished: Bool { ended && played >= scheduled }
+    /// Whether playback moved since the last call (a stall check, asked once a tick).
+    var advancing: Bool { defer { lastPlayed = played }; return played != lastPlayed }
+    var position: Double {
+        guard let time = node.lastRenderTime, let at = node.playerTime(forNodeTime: time) else { return Double(played) / format.sampleRate }
+        return Double(min(max(at.sampleTime, played), scheduled)) / format.sampleRate
+    }
+
+    init?(pcm: URL, sampleRate: Double, rate: Float) {
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
+              let handle = try? FileHandle(forReadingFrom: pcm) else { return nil }
+        self.format = format
+        self.pcm = pcm
+        self.handle = handle
+        engine.attach(node)
+        engine.attach(pitch)
+        engine.connect(node, to: pitch, format: format)
+        engine.connect(pitch, to: engine.mainMixerNode, format: format)
+        pitch.rate = rate
+        do { try engine.start() } catch {
+            NSLog("Brain Speak: cannot start audio for a live update: %@", error.localizedDescription)
+            return nil
+        }
+        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.broken = true }
+        }
+        feed()
+        node.play()
+    }
+
+    /// Schedule what the engine appended since the last call. The end marker is checked before reading, so nothing
+    /// written before it is missed.
+    func feed() {
+        guard !ended, let handle else { return }
+        let done = FileManager.default.fileExists(atPath: pcm.path + ".end")
+        try? handle.seek(toOffset: offset)
+        let data = (try? handle.readToEnd()) ?? Data()
+        offset += UInt64(data.count)
+        let bytes = leftover + data
+        let usable = bytes.count / 4 * 4
+        leftover = Data(bytes.suffix(bytes.count - usable))
+        if usable > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(usable / 4)), let channel = buffer.floatChannelData?[0] {
+            buffer.frameLength = buffer.frameCapacity
+            bytes.prefix(usable).withUnsafeBytes { raw in
+                if let base = raw.baseAddress { memcpy(channel, base, usable) }
+            }
+            remember(channel, Int(buffer.frameLength))
+            let frames = AVAudioFramePosition(buffer.frameLength)
+            scheduled += frames
+            node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                Task { @MainActor in self?.played += frames }
+            }
+        }
+        if done {
+            ended = true
+            try? handle.close()
+            self.handle = nil
+        }
+    }
+
+    /// The waveform so far: the loudest sample of each tenth of a second, spread over `count` bars.
+    func bars(count: Int) -> [Float] {
+        guard peaks.count >= 2 else { return [] }
+        let loudest = max(peaks.max() ?? 1, 0.0001)
+        let filled = min(count, peaks.count)
+        return (0..<filled).map { bar in
+            let from = bar * peaks.count / filled, to = max(from + 1, (bar + 1) * peaks.count / filled)
+            return max(0.08, sqrt((peaks[from..<min(to, peaks.count)].max() ?? 0) / loudest))
+        }
+    }
+
+    private func remember(_ samples: UnsafeMutablePointer<Float>, _ frames: Int) {
+        let window = max(1, Int(format.sampleRate / 10))
+        var index = 0
+        while index < frames {
+            let end = min(frames, index + window)
+            var peak: Float = 0
+            for sample in index..<end { peak = max(peak, abs(samples[sample])) }
+            peaks.append(peak)
+            index = end
+        }
+    }
+
+    func pause() { node.pause() }
+    func resume() { node.play() }
+
+    func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        node.stop()
+        engine.stop()
+        try? handle?.close()
+        handle = nil
     }
 }

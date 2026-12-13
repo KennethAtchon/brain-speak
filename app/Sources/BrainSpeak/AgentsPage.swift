@@ -46,7 +46,7 @@ struct AgentRow: View {
 
     var detail: String {
         let spoke = tab.session.spokeAt > 0 ? "spoke \(ago(tab.session.spokeAt, now: store.now))" : "has not spoken"
-        let voice = tab.session.voice.map { "voice \(voiceLabel($0))" } ?? ""
+        let voice = tab.session.voice(store.engine).map { "voice \(store.label($0))" } ?? ""
         return [tab.session.path, spoke, voice].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
@@ -67,8 +67,10 @@ struct AgentRow: View {
             Spacer(minLength: 6)
             if !unheard.isEmpty { SkippedChip(count: unheard.count) { store.playUnheard(unheard) }.padding(.trailing, 6) }
             Chip(label: chip.0, style: chip.1)
-            IconButton(symbol: "arrow.up.right", help: "Show this tab in the terminal") { store.goToTab(tab.session.tty) }
-                .disabled(tab.session.tty.isEmpty)
+            IconButton(symbol: "arrow.up.right", help: tab.session.tty.isEmpty && tab.session.agent == "OpenCode" ? "Show this project in OpenCode" : "Show this tab in the terminal") {
+                store.show(agent: tab.session.agent, tty: tab.session.tty, cwd: tab.session.cwd)
+            }
+                .disabled(!store.canShow(agent: tab.session.agent, tty: tab.session.tty))
                 .padding(.leading, 8)
             Switch(on: !muted) { on in store.setQuiet(tab, !on) }
                 .padding(.leading, 10)
@@ -87,14 +89,18 @@ struct TabVoiceMenu: View {
     @ObservedObject var store: Store
     let tab: Tab
     var body: some View {
-        let chosen = tab.session.chosenVoice
+        let chosen = tab.session.chosenVoice(store.engine)
         Button((chosen == nil ? "✓ " : "") + "Automatic voice") { store.setTabVoice(tab, nil) }
         Divider()
-        ForEach(store.voices.filter { $0.hasPrefix("a") || $0.hasPrefix("b") }, id: \.self) { name in
-            Button((chosen == name ? "✓ " : "") + "\(voiceLabel(name)) · \(voiceAccent(name))") { store.setTabVoice(tab, name) }
+        ForEach(store.activeVoices, id: \.self) { name in
+            Button((chosen == name ? "✓ " : "") + "\(store.label(name)) · \(store.describe(name))") { store.setTabVoice(tab, name) }
         }
         Divider()
-        Button("Show in Terminal") { store.goToTab(tab.session.tty) }
+        if tab.session.tty.isEmpty && tab.session.agent == "OpenCode" {
+            Button("Show in OpenCode") { store.show(agent: tab.session.agent, tty: "", cwd: tab.session.cwd) }
+        } else {
+            Button("Show in Terminal") { store.goToTab(tab.session.tty) }
+        }
     }
 }
 

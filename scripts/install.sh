@@ -1,7 +1,8 @@
 #!/bin/bash
 # Build the menu-bar app into ~/Applications/Brain Speak.app and start it at login.
-#   BRAIN_SPEAK_MLX_PYTHON=/path/to/python-with-mlx-audio  (optional) Kokoro voice; macOS `say` otherwise
-#   BRAIN_SPEAK_HF_HOME=/path/to/huggingface-cache          (optional) where the Kokoro model lives
+#   BRAIN_SPEAK_MLX_PYTHON=/path/to/python-with-mlx-audio  (optional) Kokoro and Qwen voices; macOS `say` otherwise
+#   (bin/brain-speak setup downloads the voices and runs this script)
+#   BRAIN_SPEAK_HF_HOME=/path/to/huggingface-cache          (optional) where the voice models live
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$HOME/Applications/Brain Speak.app"

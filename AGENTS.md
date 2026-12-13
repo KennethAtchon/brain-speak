@@ -13,7 +13,7 @@ Claude Code (one step; adds the `speak` MCP tool, hooks and the `talk-to-me` ski
 Codex: `codex mcp add brain-speak -- <checkout>/bin/brain-speak mcp`
 OpenCode: add `{"mcp": {"brain-speak": {"type": "local", "command": ["<checkout>/bin/brain-speak", "mcp"]}}}` to opencode.json.
 Gemini (Antigravity CLI, `agy`): `agy plugin install <checkout>` (the `speak` tool, SessionStart/PreInvocation/Stop hooks and the skill; `agy plugin validate <checkout>` checks it).
-Menu-bar app (replay, skipped updates, pause, per-tab mute and voice, resume, voice replies through OpenWhispr) and Kokoro voice: `pip install mlx-audio && scripts/install.sh`.
+Menu-bar app (replay, skipped updates, pause, per-tab mute and voice, resume, voice replies through OpenWhispr) and the local voices: `bin/brain-speak setup` (asks before each download: Kokoro about 330 MB, Qwen3-TTS about 4.5 GB; flags such as `--kokoro --qwen --engine qwen --yes` answer for it).
 
 ## Use
 

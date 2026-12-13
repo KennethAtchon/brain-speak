@@ -15,11 +15,16 @@ struct AgentBadge: View {
         case "Gemini": ("sparkle", light ? Theme.hex(0x3D6FD9) : Theme.hex(0x7BA7F7), light ? Theme.hex(0xE4ECFC) : Theme.hex(0x3B3E48))
         default: ("terminal", Theme.text, Theme.hex(0x3B3E48))
         }
-        RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-            .fill(fill)
-            .overlay(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous).stroke(Color.white.opacity(light ? 0 : 0.1), lineWidth: 0.75))
-            .overlay(Image(systemName: symbol).font(.system(size: size * (agent == "Claude" ? 0.56 : 0.46), weight: agent == "Claude" ? .bold : .regular)).foregroundStyle(tint))
-            .frame(width: size, height: size)
+        if agent == "OpenCode", let icon = OpenCodeApp.icon {
+            // OpenCode's own icon, from the installed app (nothing of theirs is bundled here)
+            Image(nsImage: icon).resizable().interpolation(.high).frame(width: size * 1.12, height: size * 1.12).frame(width: size, height: size)
+        } else {
+            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                .fill(fill)
+                .overlay(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous).stroke(Color.white.opacity(light ? 0 : 0.1), lineWidth: 0.75))
+                .overlay(Image(systemName: symbol).font(.system(size: size * (agent == "Claude" ? 0.56 : 0.46), weight: agent == "Claude" ? .bold : .regular)).foregroundStyle(tint))
+                .frame(width: size, height: size)
+        }
     }
 }
 

@@ -111,7 +111,11 @@ struct Header: View {
 @MainActor
 func settingsMenu(store: Store, player: Player) -> [MenuItem] {
     [
-        MenuItem(title: "Reply by voice after updates (OpenWhispr)", checked: store.conversationOn) { store.setConversation(!store.conversationOn) },
+        MenuItem(title: "Voice engine", header: true) {},
+        MenuItem(title: "Kokoro · fast and light", checked: store.engine == "kokoro") { store.setEngine("kokoro") },
+        MenuItem(title: store.installed["qwen"] == true ? "Qwen · expressive, streams as it speaks" : "Qwen · not downloaded (brain-speak setup --qwen)",
+                 checked: store.engine == "qwen") { store.setEngine("qwen") },
+        MenuItem(title: "Reply by voice after updates (OpenWhispr)", checked: store.conversationOn, separatorBefore: true) { store.setConversation(!store.conversationOn) },
         MenuItem(title: "A different voice for each tab", checked: store.voicePerTab) { store.setVoicePerTab(!store.voicePerTab) },
         MenuItem(title: "Say the project name first", checked: store.announce) { store.setAnnounce(!store.announce) },
         MenuItem(title: "Hold speech while the mic is in use", checked: store.holdForMic) { store.setHoldForMic(!store.holdForMic) },
@@ -208,7 +212,7 @@ struct Footer: View {
         HStack(spacing: 0) {
             MenuButton(items: { voiceMenu(store: store) }) {
                 HStack(spacing: 0) {
-                    Text("Voice: \(voiceLabel(store.voice)) (Kokoro)").font(.system(size: 10))
+                    Text("Voice: \(store.label(store.activeVoice)) (\(store.engineName))").font(.system(size: 10))
                     Spacer(minLength: 6)
                     Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .semibold))
                 }
@@ -240,6 +244,11 @@ struct Footer: View {
 
 @MainActor
 func voiceMenu(store: Store) -> [MenuItem] {
+    if store.engine == "qwen" {
+        let names = store.qwenVoices.isEmpty ? [store.qwenVoice] : store.qwenVoices
+        return [MenuItem(title: "Qwen voices (any of them reads English)", header: true) {}]
+            + names.map { name in MenuItem(title: "\(store.label(name)) · \(store.describe(name))", checked: name == store.qwenVoice) { store.setVoice(name) } }
+    }
     let names = store.voices.isEmpty ? [store.voice] : store.voices
     var items: [MenuItem] = []
     var accent = ""

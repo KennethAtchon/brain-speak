@@ -5,6 +5,7 @@
   brain-speak notify < hook-payload.json                               (Claude Code Notification hook)
   brain-speak quiet|unquiet --session-id ID
   brain-speak voices | status
+  brain-speak setup [--kokoro] [--qwen] [--engine kokoro|qwen] [--yes]  (download voices, build the app, connect agents)
   brain-speak mcp                                                      (stdio MCP server with a `speak` tool)
 """
 from __future__ import annotations
@@ -26,10 +27,17 @@ def engine_command() -> list[str]:
     return [sys.executable, "-m", "brainspeak"]
 
 
+def voice_list() -> dict:
+    """Each engine's voices, Qwen's described, and which engines are downloaded."""
+    qwen = tts.voices("qwen")
+    return {"voices": tts.voices("kokoro"), "qwen_voices": qwen, "qwen_labels": {name: tts.QWEN_VOICES.get(name, name.title()) for name in qwen},
+            "engines": {name: tts.installed(name) for name in tts.ENGINES}}
+
+
 def write_voice_list() -> None:
-    """Give the app the voice list, so it never runs the engine (or reads the model cache) itself."""
+    """Give the app the voice lists, so it never runs the engine (or reads the model cache) itself."""
     path = state.home() / "voices.json"
-    info = {"voices": tts.voices()}
+    info = voice_list()
     if state.read_state(path) != info:
         state.write_state(path, info)
 
@@ -163,7 +171,8 @@ def cmd_notify(_: argparse.Namespace) -> dict:
 def cmd_status(_: argparse.Namespace) -> dict:
     saved = history.items()
     return {"home": str(state.home()), "app_running": state.app_alive(), "settings": state.settings(),
-            "kokoro_python": tts.kokoro_python(), "voices": len(tts.voices()),
+            "engine": tts.engine(), "installed": {name: tts.installed(name) for name in tts.ENGINES},
+            "mlx_python": tts.mlx_python(), "voices": len(tts.voices(tts.engine())),
             "unheard": sum(history.unheard(item) for item in saved),
             "recent": [{"text": item["text"][:80], "duration": round(item.get("duration", 0), 1), "skipped": item.get("skipped")}
                        for item in saved[:5]]}
@@ -177,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     say.add_argument("--text", dest="text_flag")
     say.add_argument("--session-id")
     say.add_argument("--voice")
-    say.add_argument("--tts", choices=("auto", "kokoro", "say"), default="auto")
+    say.add_argument("--tts", choices=("auto", "kokoro", "qwen", "say"), default="auto")
     say.add_argument("--background", action="store_true", help="return at once; speech plays in a detached process")
     say.add_argument("--output", help="write .wav/.m4a/.mp4 and play nothing")
     say.add_argument("--kind", choices=("approval",), help="an agent waiting for the user: waits for the speaker, never skipped as a duplicate")
@@ -187,8 +196,10 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("quiet", "unquiet"):
         sub.add_parser(name).add_argument("--session-id", required=True)
     sub.add_parser("notify", help="hook: speak a Claude Code Notification (approval or input needed) from a JSON payload on stdin")
-    sub.add_parser("voices", help="Kokoro voices in the local model cache")
+    sub.add_parser("voices", help="each engine's voices in the local models")
     sub.add_parser("status")
+    from . import setup
+    setup.add_parser(sub)
     sub.add_parser("mcp", help="run the stdio MCP server")
     args = parser.parse_args(argv)
     write_voice_list()
@@ -204,7 +215,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "notify":
         result = cmd_notify(args)
     elif args.command == "voices":
-        result = {"voices": tts.voices()}
+        result = {"engine": tts.engine()} | voice_list()
+    elif args.command == "setup":
+        return setup.run(args)
     elif args.command == "status":
         result = cmd_status(args)
     else:

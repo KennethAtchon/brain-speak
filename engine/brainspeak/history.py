@@ -53,11 +53,11 @@ def prune(keep: int = HISTORY_KEEP) -> None:
         live.add(playback.get("id"))
     candidates = [item for item in found if item["id"] not in live]
     for item in sorted(candidates, key=lambda item: (unheard(item), item.get("created_at", 0)))[:excess]:
-        (folder() / f"{item['id']}.json").unlink(missing_ok=True)
-        (folder() / f"{item['id']}.wav").unlink(missing_ok=True)
-    for audio in folder().glob("*.wav"):
+        for suffix in (".json", ".wav", ".pcm", ".pcm.end"):
+            (folder() / f"{item['id']}{suffix}").unlink(missing_ok=True)
+    for audio in [*folder().glob("*.wav"), *folder().glob("*.pcm"), *folder().glob("*.pcm.end")]:
         try:
-            orphan = not audio.with_suffix(".json").exists() and time.time() - audio.stat().st_mtime > ORPHAN_AUDIO_SECONDS
+            orphan = not (folder() / f"{audio.name.split('.')[0]}.json").exists() and time.time() - audio.stat().st_mtime > ORPHAN_AUDIO_SECONDS
         except OSError:
             continue
         if orphan:

@@ -14,6 +14,12 @@ final class Store: ObservableObject {
     @Published var history: [Utterance] = []
     @Published var voices: [String] = []
     @Published var voice = "af_heart"
+    /// The voice engine ("kokoro" or "qwen"), Qwen's main voice and its voices, and which engines are downloaded.
+    @Published var engine = "kokoro"
+    @Published var qwenVoice = "ryan"
+    @Published var qwenVoices: [String] = []
+    @Published var qwenLabels: [String: String] = [:]
+    @Published var installed: [String: Bool] = ["kokoro": true]
     @Published var speed = 1.0
     @Published var announce = false
     @Published var holdForMic = true
@@ -54,6 +60,8 @@ final class Store: ObservableObject {
         guard !fixture else { return }
         let settings = Files.read(Files.settings)
         assign(\.voice, settings["voice"] as? String ?? "af_heart")
+        assign(\.engine, settings["engine"] as? String == "qwen" ? "qwen" : "kokoro")
+        assign(\.qwenVoice, settings["qwen_voice"] as? String ?? "ryan")
         assign(\.speed, settings["speed"] as? Double ?? 1.0)
         assign(\.announce, settings["announce"] as? Bool ?? false)
         assign(\.holdForMic, settings["hold_for_mic"] as? Bool ?? true)
@@ -138,11 +146,36 @@ final class Store: ObservableObject {
         for tab in tabs { setQuiet(tab, quiet) }
     }
 
+    /// The main voice of the engine in use, and its voice list.
+    var activeVoice: String { engine == "qwen" ? qwenVoice : voice }
+    var activeVoices: [String] { engine == "qwen" ? qwenVoices : voices.filter { $0.hasPrefix("a") || $0.hasPrefix("b") } }
+    var engineName: String { engine == "qwen" ? "Qwen" : "Kokoro" }
+
+    /// "Ryan" for a Qwen speaker, "Heart" for a Kokoro voice.
+    func label(_ name: String) -> String {
+        guard engine == "qwen" || qwenVoices.contains(name) else { return voiceLabel(name) }
+        return qwenLabels[name].map { String($0.split(separator: "·").first ?? "").trimmingCharacters(in: .whitespaces) } ?? name.capitalized
+    }
+
+    /// "male, English" for a Qwen speaker, the accent for a Kokoro voice.
+    func describe(_ name: String) -> String {
+        guard engine == "qwen" else { return voiceAccent(name) }
+        return qwenLabels[name].flatMap { $0.split(separator: "·").dropFirst().first.map { $0.trimmingCharacters(in: .whitespaces) } } ?? ""
+    }
+
     /// A new main voice also re-deals the voices handed to tabs, so the first tab to speak gets the new one.
     func setVoice(_ name: String) {
-        voice = name
+        if engine == "qwen" { qwenVoice = name } else { voice = name }
         writeSettings()
-        forEachSessionFile { state in state.removeValue(forKey: "auto_voice") }
+        let auto = engine == "qwen" ? "qwen_auto_voice" : "auto_voice"
+        forEachSessionFile { state in state.removeValue(forKey: auto) }
+    }
+
+    /// Kokoro or Qwen; each keeps its own voices, so switching back finds them as they were.
+    func setEngine(_ name: String) {
+        guard installed[name] == true else { return }
+        engine = name
+        writeSettings()
     }
 
     func setSpeed(_ value: Double) { speed = value; player.speed = value; writeSettings() }
@@ -155,8 +188,8 @@ final class Store: ObservableObject {
     func setTabVoice(_ tab: Tab, _ name: String?) {
         for member in tab.members {
             var state = Files.read(member.file).merging(member.state.filter { ["session_id", "pid", "tty", "agent", "cwd", "title"].contains($0.key) }) { old, _ in old }
-            state["voice"] = name
-            state.removeValue(forKey: "auto_voice")
+            state[engine == "qwen" ? "qwen_voice" : "voice"] = name
+            state.removeValue(forKey: engine == "qwen" ? "qwen_auto_voice" : "auto_voice")
             Files.write(state, member.file)
         }
         refresh()
@@ -173,8 +206,8 @@ final class Store: ObservableObject {
     }
 
     private func writeSettings() {
-        let values: [String: Any] = ["voice": voice, "speed": (speed * 100).rounded() / 100, "announce": announce, "hold_for_mic": holdForMic,
-                                     "conversation": conversationOn, "voice_per_tab": voicePerTab]
+        let values: [String: Any] = ["voice": voice, "engine": engine, "qwen_voice": qwenVoice, "speed": (speed * 100).rounded() / 100,
+                                     "announce": announce, "hold_for_mic": holdForMic, "conversation": conversationOn, "voice_per_tab": voicePerTab]
         Files.write(Files.read(Files.settings).merging(values) { $1 }, Files.settings)
     }
 
@@ -187,6 +220,14 @@ final class Store: ObservableObject {
     func canResume(_ session: Session) -> Bool { Terminal.resumeCommand(session) != nil }
     func resume(_ session: Session) { Terminal.resume(session) }
     func goToTab(_ tty: String) { Terminal.show(tty: tty) }
+
+    /// Bring a tab forward: its terminal tab, or for a session in the OpenCode app (no terminal), OpenCode on its project.
+    func show(agent: String, tty: String, cwd: String) {
+        if tty.isEmpty, agent == "OpenCode" { return OpenCodeApp.open(project: cwd) }
+        Terminal.show(tty: tty)
+    }
+
+    func canShow(agent: String, tty: String) -> Bool { !tty.isEmpty || (agent == "OpenCode" && OpenCodeApp.installed) }
     func openDataFolder() { NSWorkspace.shared.open(Files.root) }
 
     /// "iTerm tab 3" for a tty, asked once per tty off the main thread and cached.
@@ -206,6 +247,10 @@ final class Store: ObservableObject {
     /// would ask the user for folder access).
     func loadVoices() {
         guard !fixture else { return }
-        assign(\.voices, Files.read(Files.root.appendingPathComponent("voices.json"))["voices"] as? [String] ?? [])
+        let list = Files.read(Files.root.appendingPathComponent("voices.json"))
+        assign(\.voices, list["voices"] as? [String] ?? [])
+        assign(\.qwenVoices, list["qwen_voices"] as? [String] ?? [])
+        assign(\.qwenLabels, list["qwen_labels"] as? [String: String] ?? [:])
+        assign(\.installed, list["engines"] as? [String: Bool] ?? ["kokoro": true])
     }
 }

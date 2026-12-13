@@ -10,7 +10,8 @@
   the speaker to the next. Only an update still waiting after TURN_WAIT_SECONDS is saved for later instead.
 - The same text from the same session within DUPLICATE_SECONDS is spoken once (an approval never counts).
 - Every update is saved as a WAV; the newest twenty stay for replay.
-- When the menu-bar app is running it plays the audio (pause, seek, speed); otherwise afplay does.
+- When the menu-bar app is running it plays the audio (pause, seek, speed); otherwise afplay does. With the Qwen engine the
+  app gets a live update as soon as its first audio is made and plays it as it streams in (the WAV follows).
 - An approval request (kind "approval") or a tab's answer while the user talks with it by voice (kind
   "answer": the app sets the session's conversation_until) also ends a replay the user started.
 """
@@ -55,23 +56,27 @@ def speak(text: str, session_id: str | None = None, *, voice: str | None = None,
         return {"status": "suppressed", "reason": "duplicate-update"}
     folder = state.home()
     folder.mkdir(parents=True, exist_ok=True)
-    deadline, item = time.monotonic() + TURN_WAIT_SECONDS, None
+    deadline, item, stream = time.monotonic() + TURN_WAIT_SECONDS, None, None
     while True:
         with (folder / "playback.lock").open("a+") as lock:
             if not take_turn(lock, deadline, session_id):
                 if item:
                     history.save(history.read(item["id"]) | {"skipped": "waited"})
                 else:
-                    item = record(text, session_id, voice=voice, backend=backend, kind=kind, skipped="waited")
+                    item, _ = record(text, session_id, voice=voice, backend=backend, kind=kind, skipped="waited")
+                item, stream = finish_stream(item, stream)
                 return {"status": "suppressed", "reason": "speech-busy", "saved": item["id"]}
-            item = item or record(text, session_id, voice=voice, backend=backend, kind=kind)
+            if item is None:
+                item, stream = record(text, session_id, voice=voice, backend=backend, kind=kind, stream=state.app_alive())
             if session_id:
                 state.update_session(session_id, last_spoken_at=time.time())
             limit = time_limit(text, item["duration"])
             result = hand_to_app(item, limit, deadline) if state.app_alive() else None
             if result is None:
+                item, stream = finish_stream(item, stream)  # afplay needs the whole WAV
                 result = play_with_afplay(item, limit)
             if result.get("status") != "yielded":
+                item, stream = finish_stream(item, stream)
                 return result | {"id": item["id"], "backend": item["backend"]}
         # The user prompted another tab before this update started: it waits for that answer, then its turn again.
 
@@ -107,20 +112,37 @@ def spoken_text(text: str, info: dict, settings: dict) -> str:
     return f"{project}: {text}" if settings.get("announce") and project else text
 
 
+def engine_voice(session_id: str | None, settings: dict, engine: str, asked: str | None) -> str:
+    """The voice to read with: the one asked for when this engine has it, otherwise the tab's voice in this engine."""
+    available = (tts.voices(engine) or (list(tts.QWEN_VOICES) if engine == "qwen" else [])) if engine in tts.ENGINES else []
+    if asked and (not available or asked in available):
+        return asked
+    return state.voice_for(session_id, settings, available, engine if engine in tts.ENGINES else "kokoro")
+
+
 def record(text: str, session_id: str | None, *, voice: str | None, backend: str, kind: str | None = None,
-           skipped: str | None = None) -> dict:
-    """Synthesize the update into the history folder and save it (skipped: why it could not play)."""
+           skipped: str | None = None, stream: bool = False) -> tuple[dict, "tts.Stream | None"]:
+    """Synthesize the update into the history folder and save it (skipped: why it could not play). With `stream` and
+    the Qwen engine it returns as soon as the first audio is on disk, with the Stream still making the rest."""
     settings = state.settings()
     info = state.session(session_id)
-    voice = voice or state.voice_for(session_id, settings, tts.voices())
+    engine = tts.backend_for(backend)
+    voice = engine_voice(session_id, settings, engine, voice)
+    instruct = (settings.get("qwen_style") or "").strip() or None
     item_id = history.new_id()
     wav = history.folder() / f"{item_id}.wav"
-    used = tts.synthesize(spoken_text(text, info, settings), wav, voice, backend)
+    words = spoken_text(text, info, settings)
+    live = None
+    if stream and not skipped and engine == "qwen":
+        live = tts.start_stream(words, voice, wav, history.folder() / f"{item_id}.pcm", instruct)
+    used = "qwen" if live else tts.synthesize(words, wav, voice, backend, instruct=instruct)
     item = {
         "id": item_id, "text": text, "wav": str(wav), "session_id": session_id, "backend": used, "voice": voice,
         "agent": info.get("agent", ""), "title": info.get("title", ""), "cwd": info.get("cwd", ""),
-        "tty": info.get("tty", ""), "created_at": time.time(), "duration": tts.duration(wav),
+        "tty": info.get("tty", ""), "created_at": time.time(), "duration": 0.0 if live else tts.duration(wav),
     }
+    if live:
+        item |= {"stream": str(live.pcm), "sample_rate": live.sample_rate}
     if skipped:
         item["skipped"] = skipped
     if kind:
@@ -128,7 +150,25 @@ def record(text: str, session_id: str | None, *, voice: str | None, backend: str
     history.save(item)
     history.prune()
     state.prune_sessions()
-    return item
+    return item, live
+
+
+def finish_stream(item: dict, live: "tts.Stream | None") -> tuple[dict, None]:
+    """Wait for a streamed update's WAV, record its length and drop the stream files. Should the stream have failed
+    part way, the update is made whole now, so a replay has all of it."""
+    if live is None:
+        return item, None
+    wav = Path(item["wav"])
+    if not live.finish() or not wav.exists():
+        voice = item.get("voice") or ""
+        item["backend"] = tts.synthesize(item["text"], wav, voice, "auto")
+    Path(live.pcm).unlink(missing_ok=True)
+    Path(f"{live.pcm}.end").unlink(missing_ok=True)
+    saved = history.read(item["id"]) or item
+    saved = {key: value for key, value in saved.items() if key not in {"stream", "sample_rate"}}
+    saved |= {"duration": tts.duration(wav), "backend": item["backend"]}
+    history.save(saved)
+    return saved, None
 
 
 def withdraw(request: Path) -> bool:
@@ -230,11 +270,14 @@ def stop(process: subprocess.Popen) -> None:
 def render(text: str, output: Path, *, voice: str | None = None, backend: str = "auto") -> str:
     """Write speech to a file and play it nowhere (.wav, or .m4a/.mp4 through afconvert)."""
     output = output.expanduser()
+    settings = state.settings()
+    voice = engine_voice(None, settings, tts.backend_for(backend), voice)
+    instruct = (settings.get("qwen_style") or "").strip() or None
     if output.suffix.lower() == ".wav":
-        return tts.synthesize(text, output, voice or state.settings()["voice"], backend)
+        return tts.synthesize(text, output, voice, backend, instruct=instruct)
     staging = output.with_suffix(".staging.wav")
     try:
-        used = tts.synthesize(text, staging, voice or state.settings()["voice"], backend)
+        used = tts.synthesize(text, staging, voice, backend, instruct=instruct)
         file_format = {".mp4": "mp4f", ".m4a": "m4af"}.get(output.suffix.lower())
         if file_format is None:
             raise ValueError("output must be .wav, .m4a or .mp4")

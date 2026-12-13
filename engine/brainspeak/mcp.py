@@ -19,7 +19,7 @@ SPEAK = {
         "properties": {
             "text": {"type": "string", "description": "What to say, written for the ear."},
             "session_id": {"type": "string", "description": "Your conversation id, if you know it; it keeps per-tab mute."},
-            "voice": {"type": "string", "description": "Optional Kokoro voice, e.g. af_heart."},
+            "voice": {"type": "string", "description": "Optional voice of the engine in use: Kokoro (af_heart) or Qwen (ryan). Usually leave it out: each tab has its own."},
         },
         "required": ["text"],
     },

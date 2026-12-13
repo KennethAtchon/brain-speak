@@ -3,8 +3,8 @@
 Layout (default ~/Library/Application Support/Brain Speak/voice, override with BRAIN_SPEAK_HOME):
   sessions/<sha256(id)>.json  one agent session: tab (pid, tty), agent, folder, title, quiet, when last prompted
   control.json                the pause of one utterance ({paused, id}), written by the app
-  settings.json               voice, speed, announce and hold_for_mic, written by the app
-  voices.json                 the Kokoro voices in the local model, for the app's picker
+  settings.json               engine (kokoro|qwen), voice, qwen_voice, qwen_style, speed, announce, hold_for_mic (the app)
+  voices.json                 each engine's voices in the local models and which engines are installed, for the app
   playback.json               what is playing now, written by whoever plays
   app.json                    the app's heartbeat; when fresh, the app plays and the engine hands over
   requests/<id>.json          an utterance handed to the app to play
@@ -38,6 +38,10 @@ AGENT_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "op
 # Voices handed to tabs in order, so tabs can be told apart by ear: Kokoro's best-graded voices, alternating
 # between female and male and American and British. The user's own voice always comes first.
 VOICE_POOL = ("af_heart", "am_michael", "bf_emma", "am_fenrir", "af_bella", "bm_george", "af_nicole", "am_puck", "af_aoede", "bm_fable")
+# The same for Qwen's preset speakers (tts.QWEN_VOICES), English natives first; Sohee is only used when picked.
+QWEN_POOL = ("ryan", "vivian", "aiden", "serena", "ono_anna", "uncle_fu", "eric", "dylan")
+# Each engine keeps its own voices: the main one in settings, a tab's pick and its automatic voice in the session file.
+VOICE_KEYS = {"kokoro": ("voice", "voice", "auto_voice"), "qwen": ("qwen_voice", "qwen_voice", "qwen_auto_voice")}
 LAUNCH_ENV_PREFIXES = ("CLAUDE_CODE_EXPERIMENTAL_",)  # feature flags a session needs again when it is resumed
 SESSION_FLAGS = {"--resume", "--continue", "--print", "--session-id", "--fork-session", "--session",
                  "--conversation", "--prompt", "--prompt-interactive", "--new-project"}
@@ -79,7 +83,7 @@ def write_state(path: Path, value: dict) -> None:
 
 
 def settings() -> dict:
-    return {"voice": "af_heart", "speed": 1.0} | read_state(home() / "settings.json")
+    return {"voice": "af_heart", "qwen_voice": "ryan", "engine": "kokoro", "speed": 1.0} | read_state(home() / "settings.json")
 
 
 def caller_session_id() -> str | None:
@@ -193,25 +197,31 @@ def update_session(session_id: str, **values) -> None:
     write_state(path, read_state(path) | {"session_id": session_id} | values)
 
 
-def voice_for(session_id: str | None, settings: dict, available: list[str]) -> str:
-    """The voice a tab speaks with: the one picked for it in the menu bar; otherwise, with voice_per_tab on,
-    the first pool voice no other open tab is using, kept for the tab's life (a /clear keeps it)."""
-    main = settings["voice"]
+def voice_for(session_id: str | None, settings: dict, available: list[str], engine: str = "kokoro") -> str:
+    """The voice a tab speaks with in this engine: the one picked for it in the menu bar; otherwise, with voice_per_tab
+    on, the first pool voice no other open tab is using, kept for the tab's life (a /clear keeps it). Each engine has its
+    own picks, so switching engines and back keeps every tab's voice."""
+    main_key, pick_key, auto_key = VOICE_KEYS.get(engine, VOICE_KEYS["kokoro"])
+    usable = lambda name: bool(name) and (not available or name in available)  # noqa: E731
+    main = settings.get(main_key) if usable(settings.get(main_key)) else (available[0] if available else settings.get(main_key) or "")
+    if engine == "qwen" and not usable(settings.get(main_key)) and "ryan" in available:
+        main = "ryan"
     entry = session(session_id)
-    if entry.get("voice"):
-        return entry["voice"]
+    if usable(entry.get(pick_key)):
+        return entry[pick_key]
     if not session_id or not settings.get("voice_per_tab", True):
         return main
-    if entry.get("auto_voice"):
-        return entry["auto_voice"]
+    if usable(entry.get(auto_key)):
+        return entry[auto_key]
+    voice_of = lambda other: other.get(pick_key) or other.get(auto_key)  # noqa: E731
     others = [read_state(path) for path in (home() / "sessions").glob("*.json")]
     others = [other for other in others if other.get("session_id") not in {None, session_id} and pid_alive(other.get("pid"))]
     same_tab = [other for other in others if entry.get("pid") and other.get("pid") == entry.get("pid")]
-    inherited = next((other.get("voice") or other.get("auto_voice") for other in same_tab if other.get("voice") or other.get("auto_voice")), None)
-    taken = {other.get("voice") or other.get("auto_voice") for other in others if other not in same_tab}
-    pool = [main] + [name for name in VOICE_POOL if name != main and (not available or name in available)]
+    inherited = next((voice_of(other) for other in same_tab if usable(voice_of(other))), None)
+    taken = {voice_of(other) for other in others if other not in same_tab}
+    pool = [main] + [name for name in (QWEN_POOL if engine == "qwen" else VOICE_POOL) if name != main and usable(name)]
     chosen = inherited or next((name for name in pool if name not in taken), main)
-    update_session(session_id, auto_voice=chosen)
+    update_session(session_id, **{auto_key: chosen})
     return chosen
 
 

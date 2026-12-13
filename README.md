@@ -7,7 +7,8 @@ loud ("the build passed", "I need your answer on the schema") in a natural local
 from the terminal. Run five agent tabs at once and they take turns through one speaker. A menu-bar popover
 shows who is speaking and what they said, and lets you replay, pause, mute or jump to any tab.
 
-Free and local: Kokoro-82M neural voice on Apple Silicon (macOS `say` as fallback), no API keys, no cloud.
+Free and local: two neural voices on Apple Silicon, fast Kokoro-82M or the more expressive Qwen3-TTS (macOS `say` as
+fallback), no API keys, no cloud. `brain-speak setup` downloads the ones you opt into.
 
 ```
 /plugin install brain-speak --marketplace KennethAtchon/brain-speak
@@ -37,24 +38,30 @@ Most "make Claude talk" tools read every reply aloud. Brain Speak is built for r
   updates wait until it stops, and five seconds more, instead of playing over you (Hold for mic). After you prompt
   a tab (typed, dictated or by voice reply), the other tabs wait up to 45 seconds for its answer, so the agent you
   are talking to answers first. Optional: say the project name first, so you can tell tabs apart by ear.
-- **Talk back.** When an update from a Claude Code, Codex, OpenCode or Gemini tab finishes, Brain Speak chimes and
-  listens for five seconds. Answer out loud and your words are transcribed by [OpenWhispr](https://github.com/OpenWhispr/openwhispr)'s
-  local model, shown for a moment (Cancel or ⌃⌥. to drop them), then typed into that tab as its next prompt,
+- **Talk back.** When a live update from Claude Code, Codex, OpenCode or Gemini finishes, Brain Speak chimes and
+  gives you ten seconds to start speaking. [OpenWhispr](https://github.com/OpenWhispr/openwhispr)'s local model
+  transcribes your reply. After a moment to cancel (Cancel or ⌃⌥.), it goes back to the same session,
+  via the local OpenCode service if there is no terminal tab,
   so you can go back and forth without touching the keyboard. The agent's answer is never skipped: for five
   minutes after you reply, its updates wait for the speaker. ⌃⌥V replies to the newest update at any time.
   Guards: it never types into a tab whose screen (or Claude's own session registry) shows an approval
   prompt, since Return there would approve it; it does not listen while another app records (OpenWhispr
   dictation, a call) or plays sound (a video, whose words the mic would hear); and it checks the tab took
   your words, copying them for you if it did not. Your replies are saved with the updates.
-- **A voice per tab**: each open tab speaks with its own Kokoro voice (your main voice first), so you can
+- **Two voice engines**, switched in the gear menu: **Kokoro** (about 330 MB, a ten-second update ready in under half
+  a second) or **Qwen3-TTS** (1.7B, about 4.5 GB on disk and 8-9 GB of memory while it speaks; more natural and
+  expressive). Qwen makes speech about twice as fast as real time, so it streams: the menu-bar app starts playing an
+  update's first audio within about half a second and plays the rest as it is made. Each engine keeps its own voices.
+- **A voice per tab**: each open tab speaks with its own voice of the engine in use (your main voice first: Kokoro's
+  American and British voices, or Qwen's nine speakers, all of whom read English), so you can
   tell agents apart by ear. Right-click a tab to pick its voice; turn it off in the gear menu.
 - **Approval alerts**: when Claude Code stops to ask permission, you hear "azelify needs your permission to
   use Bash." It waits for the current update rather than being skipped (Notification hook).
-- **Fast**: Kokoro stays loaded in a small background server, so an update is ready in a fraction of a
+- **Fast**: the engine stays loaded in a small background server, so an update is ready in a fraction of a
   second instead of reloading the model each time (about 2.5 s); it exits after 30 idle minutes.
 - **Shortcuts anywhere**: ⌃⌥P pause/resume, ⌃⌥. stop (or cancel a reply), ⌃⌥R replay the latest, ⌃⌥S play
   skipped, ⌃⌥V reply by voice.
-- **Local and free.** Kokoro-82M through [MLX-Audio](https://github.com/Blaizzy/mlx-audio) on Apple Silicon,
+- **Local and free.** Kokoro-82M and Qwen3-TTS (Apache-2.0) through [MLX-Audio](https://github.com/Blaizzy/mlx-audio) on Apple Silicon,
   macOS `say` as the fallback. No API keys, nothing leaves your Mac.
 
 ## Install
@@ -78,18 +85,24 @@ Its hooks label the tab with its folder and the title Antigravity gives the conv
 the turn stops, and tell Gemini to use `speak` (once at the start; again only when you say "quiet this session" or
 "voice on").
 
-**Menu-bar app and Kokoro voice** (macOS 14+ and Xcode, whose Swift builds SwiftUI's macros where the Command Line Tools' does not; the engine is plain Python 3):
+**Menu-bar app and local voices, one command** (macOS 14+ and Xcode, whose Swift builds SwiftUI's macros where the Command Line Tools' does not; the engine is plain Python 3):
 
 ```bash
 git clone https://github.com/KennethAtchon/brain-speak && cd brain-speak
-pip install mlx-audio            # optional: Kokoro voice (Apple Silicon); otherwise macOS `say` is used
-scripts/install.sh               # builds ~/Applications/Brain Speak.app and starts it at login
-bin/brain-speak say "Hello from Brain Speak"
+bin/brain-speak setup
 ```
 
-If mlx-audio lives in its own virtualenv, point the installer at it:
-`BRAIN_SPEAK_MLX_PYTHON=/path/to/venv/bin/python scripts/install.sh` (and `BRAIN_SPEAK_HF_HOME` for a
-non-default Hugging Face cache). The voice list in the popover comes from the Kokoro model in that cache.
+Setup asks one step at a time: install mlx-audio (in its own venv when no Python here has it), download Kokoro
+(yes by default) and Qwen3-TTS (no by default; it is large), pick the engine that speaks, build and start the
+menu-bar app, connect the agents it finds (Claude Code, Codex, OpenCode, Gemini) that are not connected yet, and
+speak a test line. Downloads show progress and resume if interrupted. Flags answer without asking:
+`bin/brain-speak setup --kokoro --qwen --engine qwen --app --no-agents --yes`.
+
+By hand: `pip install mlx-audio` (optional; otherwise macOS `say` is used), then `scripts/install.sh`. If mlx-audio
+lives in its own virtualenv, point the installer at it: `BRAIN_SPEAK_MLX_PYTHON=/path/to/venv/bin/python
+scripts/install.sh` (and `BRAIN_SPEAK_HF_HOME` for a non-default Hugging Face cache). The voice lists in the popover
+come from the models in that cache (`BRAIN_SPEAK_KOKORO_MODEL` and `BRAIN_SPEAK_QWEN_MODEL`, or `model` and
+`qwen_model` in config.json, name other models or local folders).
 
 ## Connect your agents
 
@@ -154,10 +167,18 @@ an update that arrives while another is playing waits and plays next, so nothing
 is dropped, and the tab you just prompted answers before the others. Each tab can be muted on its own, or all at once with Mute all.
 
 **Is it free? Does it send my code anywhere?** Free and MIT-licensed. Speech is generated on your Mac
-(Kokoro through MLX-Audio, or macOS `say`). Nothing is sent to a server.
+(Kokoro or Qwen3-TTS through MLX-Audio, or macOS `say`). Nothing is sent to a server.
 
-**Which voices?** All Kokoro voices in your local model (American and British English and more), picked in
-the menu bar. Playback speed 0.8× to 2×.
+**Which voices?** With Kokoro, all the voices in your local model (American and British English and more); with
+Qwen, its nine speakers (Ryan, Aiden, Vivian, Serena, Ono Anna, Uncle Fu, Eric, Dylan, Sohee). Pick the main voice in
+the footer and a tab's own voice by right-clicking it. Playback speed 0.8× to 2×.
+
+**Kokoro or Qwen?** Kokoro is instant and light. Qwen sounds more like a person and follows tone, and needs a
+recent Apple Silicon Mac with memory to spare (8-9 GB while it speaks; its server quits after 30 idle minutes).
+
+**OpenCode in its desktop app?** Its sessions are tabs inside the OpenCode window, not terminal tabs. Brain Speak shows
+them with OpenCode's own icon, the arrow brings OpenCode forward on that session's project (OpenCode's links open a
+project, not one session), and voice replies go to the session through the local OpenCode service.
 
 **Can I answer by voice?** Yes, with OpenWhispr installed and its local model selected (it runs the
 transcription server Brain Speak uses). macOS asks once for microphone access. Replies go to Claude Code,
@@ -173,7 +194,8 @@ the next still plays). Say "quiet this session" in the chat, flip the tab's swit
 ```
 agent ──speak──▶ brain-speak engine ──────────────▶ Brain Speak.app (menu bar)
                  │ muted? duplicate? else waits     │ plays the WAV (AVAudioPlayer):
-                 │ Kokoro / say → recent/<id>.wav   │ pause, seek, speed, waveform
+                 │ Kokoro / Qwen / say → <id>.wav   │ pause, seek, speed, waveform
+                 │ (Qwen streams → <id>.pcm first)  │ (a stream: AVAudioEngine as it grows)
                  └ requests/<id>.json  ─────────────┘ reports playback.json
                    (no app running → afplay)
 ```
@@ -181,7 +203,7 @@ agent ──speak──▶ brain-speak engine ───────────�
 The engine and the app share one folder, `~/Library/Application Support/Brain Speak/voice`
 (override with `BRAIN_SPEAK_HOME`): `sessions/` (one file per agent session: tab, folder, title, mute, how
 it was launched; closed ones are forgotten after two days), `recent/` (the last 20 updates and their WAVs,
-skipped ones marked), `settings.json` (voice, speed, announce, hold for mic), `control.json` (which update is paused),
+skipped ones marked), `settings.json` (engine, voices, speed, announce, hold for mic), `control.json` (which update is paused),
 `playback.json` (what is playing). A file lock gives one speaker; the app's heartbeat (`app.json`) decides
 whether it or `afplay` plays.
 

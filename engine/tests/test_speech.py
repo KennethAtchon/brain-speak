@@ -21,7 +21,7 @@ from brainspeak import cli, history, speech, state, tts  # noqa: E402
 DEAD_PID = 999_999
 
 
-def fake_synthesize(text, output, voice, backend="auto"):
+def fake_synthesize(text, output, voice, backend="auto", **_):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(b"RIFF")
     return "test"
@@ -189,6 +189,79 @@ class SpeechRules(unittest.TestCase):
         self.assertEqual(state.voice_for("tab-1-after-clear", settings, []), "af_heart")
         self.assertEqual(state.voice_for("tab-2", {"voice": "af_heart", "voice_per_tab": False}, []), "af_heart")
 
+    def test_with_qwen_each_tab_gets_its_own_qwen_voice_and_its_kokoro_voice_is_kept_for_later(self):
+        qwen = ["aiden", "dylan", "ryan", "serena", "vivian"]
+        settings = {"voice": "af_heart", "qwen_voice": "ryan", "engine": "qwen", "voice_per_tab": True}
+        state.update_session("tab-1", pid=os.getpid(), voice="bm_george")  # picked in Kokoro
+        state.update_session("tab-2", pid=os.getppid())
+        first, second = state.voice_for("tab-1", settings, qwen, "qwen"), state.voice_for("tab-2", settings, qwen, "qwen")
+        self.assertEqual(first, "ryan")
+        self.assertIn(second, qwen)
+        self.assertNotEqual(first, second)
+        self.assertEqual(state.voice_for("tab-1", settings, [], "kokoro"), "bm_george", "the Kokoro pick survives Qwen")
+        state.update_session("tab-2", qwen_voice="serena")  # picked in the menu bar with Qwen on
+        self.assertEqual(state.voice_for("tab-2", settings, qwen, "qwen"), "serena")
+        self.assertEqual(speech.engine_voice("tab-2", settings, "qwen", "af_heart"), "serena", "a Kokoro voice asked of Qwen is ignored")
+
+    def test_a_qwen_update_streams_to_the_app_and_its_saved_copy_is_the_whole_wav(self):
+        """A stand-in for the warm Qwen server: it writes the first audio, says so, finishes the WAV, then says done."""
+        state.home().mkdir(parents=True, exist_ok=True)
+        model = Path(self.home.name) / "qwen-model"
+        model.mkdir()
+        (model / "config.json").write_text(json.dumps({"talker_config": {"spk_id": {"ryan": 1, "vivian": 2}}}))
+        (model / "model.safetensors").write_bytes(b"x")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(tts.socket_path("qwen")))
+        server.listen(1)
+        seen = {}
+
+        def warm_qwen():
+            while True:
+                connection, _ = server.accept()
+                ask = json.loads(connection.makefile().readline())
+                if not ask.get("ping"):
+                    break
+                connection.sendall(b'{"ok": true}\n')
+                connection.close()
+            seen.update(ask)
+            Path(ask["stream"]).write_bytes(b"\0" * 4800)
+            connection.sendall(b'{"streaming": true, "sample_rate": 24000}\n')
+            time.sleep(0.3)
+            Path(ask["output"]).write_bytes(b"RIFF")
+            Path(ask["stream"] + ".end").touch()
+            connection.sendall(b'{"ok": true}\n')
+            connection.close()
+
+        threading.Thread(target=warm_qwen, daemon=True).start()
+        handed = []
+        requests = state.home() / "requests"
+
+        def app():
+            for _ in range(100):
+                for request in requests.glob("*.json"):
+                    item = json.loads(request.read_text())
+                    request.unlink()
+                    handed.append(item | {"pcm_on_disk": Path(item["stream"]).exists()})
+                    state.write_state(state.home() / "playback.json", {"id": item["id"], "status": "finished", "player": "app"})
+                    return
+                time.sleep(0.05)
+
+        threading.Thread(target=app, daemon=True).start()
+        state.write_state(state.home() / "settings.json", {"engine": "qwen", "qwen_style": "Calm and friendly."})
+        with mock.patch.dict(os.environ, {"BRAIN_SPEAK_QWEN_MODEL": str(model)}), mock.patch.object(tts, "mlx_python", return_value=sys.executable), \
+                mock.patch.object(state, "app_alive", return_value=True):
+            result = speech.speak("Streaming now", "tab-q")
+            listed = cli.voice_list()
+        server.close()
+        self.assertEqual((result["status"], result["backend"]), ("completed", "qwen"))
+        self.assertEqual(self.spoken, [], "a streamed update is never made a second time")
+        self.assertEqual((seen["voice"], seen["lang_code"], seen["instruct"]), ("ryan", "english", "Calm and friendly."))
+        self.assertTrue(handed and handed[0]["pcm_on_disk"] and handed[0]["sample_rate"] == 24000)
+        saved = history.read(result["id"])
+        self.assertNotIn("stream", saved)
+        self.assertFalse(Path(handed[0]["stream"]).exists(), "the stream's files go once the WAV is saved")
+        self.assertEqual((listed["qwen_voices"], listed["engines"]["qwen"]), (["ryan", "vivian"], True))
+
     def test_an_approval_waits_for_the_speaker_and_is_never_a_duplicate(self):
         state.home().mkdir(parents=True, exist_ok=True)
         held = (state.home() / "playback.lock").open("a+")
@@ -292,7 +365,7 @@ class SpeechRules(unittest.TestCase):
 
         threading.Thread(target=answer).start()
         output = state.home() / "warm.wav"
-        with mock.patch.object(tts, "kokoro_python", return_value=sys.executable), mock.patch.object(tts, "cold_kokoro") as cold:
+        with mock.patch.object(tts, "mlx_python", return_value=sys.executable), mock.patch.object(tts, "cold") as cold:
             tts.kokoro("Hello", "af_heart", output)
         server.close()
         cold.assert_not_called()
