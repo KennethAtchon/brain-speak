@@ -28,6 +28,9 @@ Most "make Claude talk" tools read every reply aloud. Brain Speak is built for r
 - **Duplicates play once**, and a muted tab never speaks (muting mid-sentence stops it).
 - **Replay the last 20 updates**, with a real waveform, scrubber, ±10 s and speed (0.8×–2×). Recent shows
   the newest five; older ones are pruned with their audio (heard ones first, unheard skipped ones last).
+- **Themes**: Brain Speak's own look or any of OpenCode's 33 themes (Catppuccin, Dracula, Gruvbox, Nord, Tokyo Night,
+  Orng and more, imported from OpenCode's MIT-licensed theme files by `scripts/import-opencode-themes.py`), picked in
+  the gear menu; every dropdown is Brain Speak's own, a short scrolling list that opens on your current choice.
 - **Per-tab control**: every open agent tab is listed by tool (Claude Code / Codex / OpenCode / Gemini) with its
   status (Speaking, Working, Idle, Muted), its own updates (click the row), its skipped count, a mute switch
   and a button that brings its iTerm2 or Terminal tab to the front.
@@ -208,7 +211,10 @@ skipped ones marked), `settings.json` (engine, voices, speed, announce, hold for
 whether it or `afplay` plays.
 
 Open tabs come from Claude Code's live session registry (`~/.claude/sessions`) and from each agent process
-still alive on its terminal; a `/clear` keeps the tab's mute. Gemini tabs are told apart by their Antigravity
+still alive on its terminal; a `/clear` keeps the tab's mute. A process counts as a tab only while a terminal tab runs
+it: one left behind by a closed tab (adopted by launchd), or one another tool runs in a pseudo-terminal of its own (agy
+starting `claude -p`), is not a tab, so closing a terminal moves its session to Recently closed at once. A session in
+the OpenCode app (no terminal) counts while the app runs and the session was active in the last three hours. Gemini tabs are told apart by their Antigravity
 conversation id, and their hooks record Working and Idle, which the menu bar shows and voice replies check.
 
 ## Develop

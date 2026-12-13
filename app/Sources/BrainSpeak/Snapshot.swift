@@ -55,6 +55,44 @@ enum Snapshot {
         print("snapshot: \(image.width)x\(image.height) → \(url.path)")
     }
 
+    /// `BrainSpeak --snapshot-menu out.png`: the dropdowns side by side with sample data (the gear menu, the Qwen voice
+    /// list and the long Kokoro list, which scrolls), so their look can be checked without opening them.
+    static func renderMenus(to url: URL) {
+        let store = Store(player: Player(), conversation: Conversation())
+        store.fixture = true
+        store.theme = Theme.id
+        store.engine = "qwen"
+        store.qwenVoices = ["ryan", "aiden", "vivian", "serena", "ono_anna", "uncle_fu", "eric", "dylan", "sohee"]
+        store.qwenLabels = ["ryan": "Ryan · male, English", "aiden": "Aiden · male, American English", "vivian": "Vivian · female, bright",
+                            "serena": "Serena · female, warm", "ono_anna": "Ono Anna · female, Japanese", "uncle_fu": "Uncle Fu · male, low",
+                            "eric": "Eric · male, lively", "dylan": "Dylan · male, young", "sohee": "Sohee · female, Korean"]
+        store.installed = ["kokoro": true, "qwen": true]
+        let qwen = voiceMenu(store: store)
+        let settings = settingsMenu(store: store, player: Player())
+        store.engine = "kokoro"
+        store.voices = ["af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica", "af_kore", "af_nicole", "af_nova", "af_river", "af_sarah",
+                        "af_sky", "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael", "am_onyx", "am_puck",
+                        "bf_alice", "bf_emma", "bf_isabella", "bf_lily", "bm_daniel", "bm_fable", "bm_george", "bm_lewis"]
+        let kokoro = voiceMenu(store: store)
+        store.theme = Theme.id
+        let themes = themeMenu(store: store)
+        func panel(_ items: [MenuItem]) -> some View {
+            let dropdown = Dropdown()
+            dropdown.items = items
+            dropdown.highlighted = items.firstIndex { $0.checked && !$0.header }
+            return DropdownView(dropdown: dropdown, width: Dropdown.width(for: items, atLeast: 146),
+                                height: min(Dropdown.contentHeight(items), Dropdown.maxHeight), scrolls: false)
+        }
+        let sheet = HStack(alignment: .top, spacing: 18) { panel(settings); panel(qwen); panel(kokoro); panel(themes) }
+            .padding(18)
+            .background(Theme.background)
+        let renderer = ImageRenderer(content: sheet)
+        renderer.scale = 2
+        guard let image = renderer.cgImage else { fputs("snapshot: render failed\n", stderr); return }
+        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
+        print("snapshot: \(image.width)x\(image.height) → \(url.path)")
+    }
+
     /// Two unheard skipped updates and seven spoken ones across the sample tabs.
     private static func sampleHistory(now: Double, home: String) -> [Utterance] {
         func utterance(_ id: String, _ text: String, _ session: String, _ agent: String, _ folder: String, ago: Double, duration: Double, skipped: String? = nil) -> Utterance {

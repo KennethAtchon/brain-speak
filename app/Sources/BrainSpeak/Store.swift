@@ -20,6 +20,8 @@ final class Store: ObservableObject {
     @Published var qwenVoices: [String] = []
     @Published var qwenLabels: [String: String] = [:]
     @Published var installed: [String: Bool] = ["kokoro": true]
+    /// The look (Theme.all: Brain Speak's own or one of OpenCode's), settings.json "theme".
+    @Published var theme = "brainspeak"
     @Published var speed = 1.0
     @Published var announce = false
     @Published var holdForMic = true
@@ -62,6 +64,7 @@ final class Store: ObservableObject {
         assign(\.voice, settings["voice"] as? String ?? "af_heart")
         assign(\.engine, settings["engine"] as? String == "qwen" ? "qwen" : "kokoro")
         assign(\.qwenVoice, settings["qwen_voice"] as? String ?? "ryan")
+        if Theme.use(settings["theme"] as? String ?? "brainspeak") { theme = Theme.id }
         assign(\.speed, settings["speed"] as? Double ?? 1.0)
         assign(\.announce, settings["announce"] as? Bool ?? false)
         assign(\.holdForMic, settings["hold_for_mic"] as? Bool ?? true)
@@ -171,6 +174,12 @@ final class Store: ObservableObject {
         forEachSessionFile { state in state.removeValue(forKey: auto) }
     }
 
+    func setTheme(_ id: String) {
+        Theme.use(id)
+        theme = Theme.id
+        writeSettings()
+    }
+
     /// Kokoro or Qwen; each keeps its own voices, so switching back finds them as they were.
     func setEngine(_ name: String) {
         guard installed[name] == true else { return }
@@ -206,7 +215,7 @@ final class Store: ObservableObject {
     }
 
     private func writeSettings() {
-        let values: [String: Any] = ["voice": voice, "engine": engine, "qwen_voice": qwenVoice, "speed": (speed * 100).rounded() / 100,
+        let values: [String: Any] = ["voice": voice, "engine": engine, "qwen_voice": qwenVoice, "theme": theme, "speed": (speed * 100).rounded() / 100,
                                      "announce": announce, "hold_for_mic": holdForMic, "conversation": conversationOn, "voice_per_tab": voicePerTab]
         Files.write(Files.read(Files.settings).merging(values) { $1 }, Files.settings)
     }

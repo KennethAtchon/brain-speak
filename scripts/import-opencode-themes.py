@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Turn OpenCode's TUI themes into Brain Speak palettes (app/Sources/BrainSpeak/ThemePalettes.swift).
+
+OpenCode (https://github.com/anomalyco/opencode, MIT License, Copyright (c) 2025 opencode) ships its themes as JSON:
+named colours in "defs" and semantic slots in "theme" (background, backgroundPanel, text, primary, success, ...), each
+with a dark and a light value. The popover is always dark, so the dark value of each slot is resolved the way OpenCode
+resolves it (a hex, a def, another slot) and mapped onto Brain Speak's colours; blends make what OpenCode has no slot for
+(row hover, chip fills). Pin a commit so a rebuild gives the same file:
+
+    scripts/import-opencode-themes.py [--ref <commit>]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import urllib.request
+from pathlib import Path
+
+REPO = "anomalyco/opencode"
+FOLDER = "packages/tui/src/theme/assets"
+OUT = Path(__file__).resolve().parents[1] / "app/Sources/BrainSpeak/ThemePalettes.swift"
+NAMES = {"opencode": "OpenCode", "orng": "Orng", "lucent-orng": "Lucent Orng", "tokyonight": "Tokyo Night", "nightowl": "Night Owl",
+         "rosepine": "Rosé Pine", "synthwave84": "Synthwave '84", "github": "GitHub", "one-dark": "One Dark", "catppuccin": "Catppuccin Mocha",
+         "catppuccin-frappe": "Catppuccin Frappé", "catppuccin-macchiato": "Catppuccin Macchiato", "osaka-jade": "Osaka Jade", "cobalt2": "Cobalt2"}
+
+
+def fetch(url: str) -> bytes:
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "brain-speak-theme-import"}), timeout=30) as reply:
+        return reply.read()
+
+
+def rgb(value: str) -> tuple[int, int, int]:
+    text = value.lstrip("#")
+    if len(text) in (3, 4):
+        text = "".join(c * 2 for c in text[:3])
+    return int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)
+
+
+ANSI16 = ["#000000", "#800000", "#008000", "#808000", "#000080", "#800080", "#008080", "#c0c0c0",
+          "#808080", "#ff0000", "#00ff00", "#ffff00", "#0000ff", "#ff00ff", "#00ffff", "#ffffff"]
+
+
+def ansi(index: int) -> str:
+    if index < 16:
+        return ANSI16[index]
+    if index < 232:
+        index -= 16
+        steps = [0, 95, 135, 175, 215, 255]
+        return "#%02x%02x%02x" % (steps[index // 36], steps[index // 6 % 6], steps[index % 6])
+    grey = 8 + (index - 232) * 10
+    return "#%02x%02x%02x" % (grey, grey, grey)
+
+
+def resolve(value, defs: dict, theme: dict, depth: int = 0):
+    """A slot's dark colour as (r, g, b), or None for "none"/"transparent" (the terminal's own background)."""
+    if depth > 12:
+        raise ValueError(f"colour reference loop at {value!r}")
+    if isinstance(value, dict):
+        value = value.get("dark", value.get("light"))
+    if isinstance(value, int):
+        return rgb(ansi(value))
+    if value in (None, "none", "transparent"):
+        return None
+    if value.startswith("#"):
+        return rgb(value)
+    if value in defs:
+        return resolve(defs[value], defs, theme, depth + 1)
+    if value in theme:
+        return resolve(theme[value], defs, theme, depth + 1)
+    raise ValueError(f"unknown colour {value!r}")
+
+
+def mix(a, b, amount: float):
+    return tuple(round(x * (1 - amount) + y * amount) for x, y in zip(a, b))
+
+
+def palette(data: dict) -> dict:
+    defs, theme = data.get("defs", {}), data["theme"]
+    slot = lambda name, fallback=None: resolve(theme.get(name), defs, theme) if theme.get(name) is not None else fallback  # noqa: E731
+    text = slot("text")
+    background = slot("background") or slot("backgroundPanel") or (24, 24, 27)
+    panel = slot("backgroundPanel") or mix(background, text, 0.04)
+    element = slot("backgroundElement") or mix(panel, text, 0.06)
+    border = slot("border") or mix(panel, text, 0.18)
+    subtle = slot("borderSubtle") or mix(panel, text, 0.10)
+    muted, primary = slot("textMuted") or mix(text, panel, 0.4), slot("primary")
+    secondary = slot("secondary") or primary
+    success, warning, error, info = slot("success"), slot("warning"), slot("error"), slot("info") or primary
+
+    def chip(colour):
+        return [mix(panel, colour, 0.16), mix(panel, colour, 0.55), mix(colour, text, 0.2)]
+
+    return {
+        "background": background, "card": panel, "cardBorder": subtle, "hairline": subtle, "rowHover": mix(panel, text, 0.12),
+        "control": element, "controlBorder": border, "text": text, "secondary": muted, "tertiary": mix(muted, background, 0.3),
+        "accent": primary, "iconTop": primary, "iconBottom": mix(secondary, background, 0.2), "waveUnplayed": mix(muted, panel, 0.55),
+        "live": success, "listening": info, "skippedTint": error,
+        "speaking": chip(success), "working": chip(warning), "idle": chip(muted), "muted": chip(mix(muted, panel, 0.35)), "skipped": chip(error),
+    }
+
+
+def swift(colour) -> str:
+    return "0x%02X%02X%02X" % colour
+
+
+def render(themes: dict[str, dict], ref: str) -> str:
+    lines = [
+        "// Generated by scripts/import-opencode-themes.py; do not edit by hand.",
+        f"// Colours from OpenCode's TUI themes ({REPO} at {ref}, {FOLDER}), dark variants, mapped onto Brain Speak.",
+        "// OpenCode is MIT licensed: Copyright (c) 2025 opencode. Permission is hereby granted, free of charge, to any person",
+        "// obtaining a copy of this software and associated documentation files, to deal in the Software without restriction,",
+        "// subject to including the copyright notice and this permission notice in all copies or substantial portions.",
+        "",
+        "extension Palette {",
+        "    static let imported: [(id: String, name: String, palette: Palette)] = [",
+    ]
+    for theme_id, colours in themes.items():
+        chips = lambda key: "chip(" + ", ".join(swift(c) for c in colours[key]) + ")"  # noqa: E731
+        flat = ", ".join(f"{key}: {swift(colours[key])}" for key in ("background", "card", "cardBorder", "hairline", "rowHover", "control",
+                                                                    "controlBorder", "text", "secondary", "tertiary", "accent", "iconTop",
+                                                                    "iconBottom", "waveUnplayed", "live", "listening", "skippedTint"))
+        flat = flat.removeprefix("background: ")  # Palette's first argument has no label
+        name = NAMES.get(theme_id, theme_id.replace("-", " ").title())
+        lines.append(f'        ("{theme_id}", "{name}", Palette({flat},')
+        lines.append(f'            speaking: {chips("speaking")}, working: {chips("working")}, idle: {chips("idle")}, muted: {chips("muted")}, skipped: {chips("skipped")})),')
+    lines += ["    ]", "}", ""]
+    return "\n".join(lines)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--ref", default="7766dad7c7ed7a3732a285a111c72575de6d1ede", help="OpenCode commit to read the themes from")
+    args = parser.parse_args()
+    listing = json.loads(fetch(f"https://api.github.com/repos/{REPO}/contents/{FOLDER}?ref={args.ref}"))
+    names = sorted(entry["name"][:-5] for entry in listing if entry["type"] == "file" and entry["name"].endswith(".json"))
+    themes = {}
+    for name in names:
+        data = json.loads(fetch(f"https://raw.githubusercontent.com/{REPO}/{args.ref}/{FOLDER}/{name}.json"))
+        try:
+            themes[name] = palette(data)
+        except (ValueError, KeyError, TypeError) as exc:
+            print(f"skipped {name}: {exc}")
+    OUT.write_text(render(themes, args.ref))
+    print(f"{len(themes)} themes → {OUT}")
+
+
+if __name__ == "__main__":
+    main()

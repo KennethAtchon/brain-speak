@@ -25,6 +25,32 @@ enum Terminal {
         return String(cString: name)
     }
 
+    /// The parent of a live process, nil when it is gone.
+    static func parent(_ pid: Int32) -> Int32? {
+        guard pid > 1 else { return nil }
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else { return nil }
+        return info.kp_eproc.e_ppid
+    }
+
+    /// Whether this process is what a terminal tab is running. Walking up its parents on the same tty has to end at a
+    /// process with no tty: the terminal app, its session server or tmux. A tab the user closed leaves a process that
+    /// launchd adopted (parent 1), and a program that runs an agent in a pseudo-terminal of its own (agy starting
+    /// `claude -p`) puts a process on another tty above it; neither is a tab the user has open.
+    static func inTab(_ pid: Int32) -> Bool {
+        guard let tty = liveTTY(pid), !tty.isEmpty else { return false }
+        var current = pid
+        for _ in 0..<32 {
+            guard let up = parent(current), up > 1, let above = liveTTY(up) else { return false }
+            if above.isEmpty { return true }
+            if above != tty { return false }
+            current = up
+        }
+        return false
+    }
+
     static func isTTYName(_ tty: String) -> Bool { !tty.isEmpty && tty.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } }
 
     /// Bring the terminal tab on this tty to the front (iTerm2 first, then Terminal).

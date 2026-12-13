@@ -90,10 +90,13 @@ struct TabVoiceMenu: View {
     let tab: Tab
     var body: some View {
         let chosen = tab.session.chosenVoice(store.engine)
-        Button((chosen == nil ? "✓ " : "") + "Automatic voice") { store.setTabVoice(tab, nil) }
-        Divider()
-        ForEach(store.activeVoices, id: \.self) { name in
-            Button((chosen == name ? "✓ " : "") + "\(store.label(name)) · \(store.describe(name))") { store.setTabVoice(tab, name) }
+        // the voices sit in a submenu, so the right-click menu stays short however many voices there are
+        Menu("Voice: \(chosen.map(store.label) ?? "automatic")") {
+            Button((chosen == nil ? "✓ " : "") + "Automatic") { store.setTabVoice(tab, nil) }
+            Divider()
+            ForEach(store.activeVoices, id: \.self) { name in
+                Button((chosen == name ? "✓ " : "") + "\(store.label(name)) · \(store.describe(name))") { store.setTabVoice(tab, name) }
+            }
         }
         Divider()
         if tab.session.tty.isEmpty && tab.session.agent == "OpenCode" {

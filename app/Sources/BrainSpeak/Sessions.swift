@@ -47,7 +47,9 @@ enum ClaudeRegistry {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "json" }.compactMap { file in
             let info = Files.read(file)
-            guard let pid = info["pid"] as? Int, let id = info["sessionId"] as? String, let tty = Terminal.liveTTY(Int32(pid)) else { return nil }
+            // only a Claude a terminal tab is running: not one whose tab was closed, nor a headless one another tool started
+            guard let pid = info["pid"] as? Int, let id = info["sessionId"] as? String, Terminal.inTab(Int32(pid)),
+                  let tty = Terminal.liveTTY(Int32(pid)) else { return nil }
             return Entry(pid: Int32(pid), sessionId: id, status: info["status"] as? String ?? "", tty: tty, info: info)
         }
     }
@@ -60,7 +62,9 @@ enum ClaudeRegistry {
 }
 
 /// Open tabs: Claude's live registry (~/.claude/sessions/<pid>.json) plus any other agent whose recorded
-/// process is still alive on the same tty. Every other recorded session is closed (the engine prunes them).
+/// process is still alive on the same tty, in a terminal tab (Terminal.inTab), or a session in the OpenCode app (no
+/// tty, its service alive). Every other recorded session is closed: a closed tab moves there at once, resumable.
+/// The engine prunes them.
 @MainActor
 struct SessionScan {
     let titles: ClaudeTitles
@@ -78,7 +82,8 @@ struct SessionScan {
         }
         var closed: [Session] = []
         for session in known {
-            if let tty = Terminal.liveTTY(session.pid), tty == session.tty, session.agent != "Claude" {
+            if let tty = Terminal.liveTTY(session.pid), tty == session.tty, session.agent != "Claude",
+               tty.isEmpty ? openInOpenCodeApp(session) : Terminal.inTab(session.pid) {
                 let key = "\(session.pid)|\(tty)"
                 if byTab[key] == nil { open.append((key, session)) }
                 byTab[key, default: []].append(session)
@@ -91,6 +96,14 @@ struct SessionScan {
         }
         return (tabs.sorted { $0.session.activeAt > $1.session.activeAt }, closed.sorted { $0.activeAt > $1.activeAt })
     }
+
+    /// A session in the OpenCode desktop app has no terminal, and OpenCode's background service (its process) outlives
+    /// every tab, so it counts as open only while the app runs and the session was active in the last few hours.
+    private func openInOpenCodeApp(_ session: Session) -> Bool {
+        session.agent == "OpenCode" && OpenCodeApp.running && Date().timeIntervalSince1970 - session.activeAt < Self.openCodeQuietSeconds
+    }
+
+    static let openCodeQuietSeconds: Double = 3 * 3600
 
     /// Each live Claude Code process, as its current session merged with what the engine recorded for it.
     private func claudeTabs(_ known: [Session]) -> [(String, Session)] {

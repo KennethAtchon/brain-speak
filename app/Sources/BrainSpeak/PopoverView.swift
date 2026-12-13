@@ -39,6 +39,7 @@ struct PopoverView: View {
         .frame(width: popoverWidth)
         .background(Theme.background)
         .environment(\.colorScheme, .dark)
+        .id(store.theme)  // a new theme redraws everything in its colours
     }
 }
 
@@ -112,21 +113,26 @@ struct Header: View {
 func settingsMenu(store: Store, player: Player) -> [MenuItem] {
     [
         MenuItem(title: "Voice engine", header: true) {},
-        MenuItem(title: "Kokoro · fast and light", checked: store.engine == "kokoro") { store.setEngine("kokoro") },
-        MenuItem(title: store.installed["qwen"] == true ? "Qwen · expressive, streams as it speaks" : "Qwen · not downloaded (brain-speak setup --qwen)",
+        MenuItem(title: "Kokoro", detail: "fast and light", checked: store.engine == "kokoro") { store.setEngine("kokoro") },
+        MenuItem(title: "Qwen", detail: store.installed["qwen"] == true ? "expressive, streams" : "run brain-speak setup --qwen",
                  checked: store.engine == "qwen") { store.setEngine("qwen") },
-        MenuItem(title: "Reply by voice after updates (OpenWhispr)", checked: store.conversationOn, separatorBefore: true) { store.setConversation(!store.conversationOn) },
+        MenuItem(title: "Look", header: true) {},
+        MenuItem(title: "Theme", detail: Theme.all.first { $0.id == store.theme }?.name ?? "Brain Speak") {
+            Dropdown.shared.reopen(themeMenu(store: store))
+        },
+        MenuItem(title: "Speech", header: true) {},
+        MenuItem(title: "Reply by voice after updates", detail: "OpenWhispr", checked: store.conversationOn) { store.setConversation(!store.conversationOn) },
         MenuItem(title: "A different voice for each tab", checked: store.voicePerTab) { store.setVoicePerTab(!store.voicePerTab) },
         MenuItem(title: "Say the project name first", checked: store.announce) { store.setAnnounce(!store.announce) },
-        MenuItem(title: "Hold speech while the mic is in use", checked: store.holdForMic) { store.setHoldForMic(!store.holdForMic) },
-        MenuItem(title: "Shortcuts (anywhere)", header: true) {},
+        MenuItem(title: "Hold speech while the mic is on", checked: store.holdForMic) { store.setHoldForMic(!store.holdForMic) },
+        MenuItem(title: "Shortcuts, anywhere", header: true) {},
         MenuItem(title: player.paused ? "Resume speech" : "Pause speech", shortcut: "p") { player.togglePause() },
         MenuItem(title: "Stop", shortcut: ".") { player.stop() },
-        MenuItem(title: "Replay the latest update", shortcut: "r") { store.replayLatest() },
+        MenuItem(title: "Replay the latest", shortcut: "r") { store.replayLatest() },
         MenuItem(title: "Play skipped updates", shortcut: "s") { store.playUnheard() },
-        MenuItem(title: "Reply by voice to the newest update", shortcut: "v") { store.replyByVoice() },
-        MenuItem(title: "Open Data Folder", separatorBefore: true) { store.openDataFolder() },
-        MenuItem(title: "Forget Closed Sessions") { store.forgetClosed() },
+        MenuItem(title: "Reply by voice", shortcut: "v") { store.replyByVoice() },
+        MenuItem(title: "Open data folder", separatorBefore: true) { store.openDataFolder() },
+        MenuItem(title: "Forget closed sessions") { store.forgetClosed() },
         MenuItem(title: "Quit Brain Speak") { NSApp.terminate(nil) },
     ]
 }
@@ -242,12 +248,22 @@ struct Footer: View {
     }
 }
 
+/// Brain Speak's own look, then OpenCode's themes (scripts/import-opencode-themes.py), each with its colours.
+@MainActor
+func themeMenu(store: Store) -> [MenuItem] {
+    [MenuItem(title: "Themes, from OpenCode", header: true) {}]
+        + Theme.all.map { theme in
+            MenuItem(title: theme.name, detail: theme.id == "brainspeak" ? "default" : "", checked: theme.id == store.theme,
+                     swatches: theme.palette.swatches) { store.setTheme(theme.id) }
+        }
+}
+
 @MainActor
 func voiceMenu(store: Store) -> [MenuItem] {
     if store.engine == "qwen" {
         let names = store.qwenVoices.isEmpty ? [store.qwenVoice] : store.qwenVoices
-        return [MenuItem(title: "Qwen voices (any of them reads English)", header: true) {}]
-            + names.map { name in MenuItem(title: "\(store.label(name)) · \(store.describe(name))", checked: name == store.qwenVoice) { store.setVoice(name) } }
+        return [MenuItem(title: "Qwen voices", header: true) {}]
+            + names.map { name in MenuItem(title: store.label(name), detail: store.describe(name), checked: name == store.qwenVoice) { store.setVoice(name) } }
     }
     let names = store.voices.isEmpty ? [store.voice] : store.voices
     var items: [MenuItem] = []
@@ -258,7 +274,7 @@ func voiceMenu(store: Store) -> [MenuItem] {
             items.append(MenuItem(title: accent, header: true) {})
         }
         let gender = name.dropFirst().prefix(1) == "f" ? "female" : "male"
-        items.append(MenuItem(title: "\(voiceLabel(name)) · \(gender)", checked: name == store.voice) { store.setVoice(name) })
+        items.append(MenuItem(title: voiceLabel(name), detail: gender, checked: name == store.voice) { store.setVoice(name) })
     }
     return items
 }

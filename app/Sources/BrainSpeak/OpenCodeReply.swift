@@ -64,6 +64,7 @@ enum OpenCodeApp {
     static let bundleId = "ai.opencode.desktop"
     static var url: URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) }
     static var installed: Bool { url != nil }
+    static var running: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).isEmpty }
     /// The app's own icon, read from the installed app, for the agent badge.
     @MainActor static let icon: NSImage? = url.map { NSWorkspace.shared.icon(forFile: $0.path) }
 
