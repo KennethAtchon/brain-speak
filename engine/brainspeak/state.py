@@ -10,6 +10,7 @@ Layout (default ~/Library/Application Support/Brain Speak/voice, override with B
   requests/<id>.json          an utterance handed to the app to play
   recent/<id>.json + .wav     saved updates, spoken and skipped (history.py)
   utterances/<sha256(id)>.json  the last text each session said, for duplicate suppression
+  speakers/<sha256(id+text)>.json  a subagent about to say this text for this session (from the agent's tool hook)
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ SILENT_CLOSED_KEEP_SECONDS = 3600  # a closed tab that never spoke is forgotten 
 CLOSED_KEEP = 12  # at most this many closed tabs are kept
 ORPHAN_KEEP_SECONDS = 86400  # session files with no session id (left by older hooks)
 DIGEST_KEEP_SECONDS = 300  # duplicate suppression looks back this far
+SPEAKER_MARK_SECONDS = 120  # a subagent's mark names the update it precedes, made within this long
 # After the user prompts a tab (typed, dictated or a voice reply), other tabs wait this long for its answer, so another
 # agent never starts talking the moment the user stops (Ken 2026-11-28: "comes as soon as I'm done").
 FLOOR_SECONDS = 45
@@ -254,6 +256,24 @@ def must_wait_for_floor(session_id: str | None) -> bool:
     return bool(holders) and session_id not in holders
 
 
+def mark_speaker(session_id: str, text: str, subagent: str) -> None:
+    """An agent's tool hook saw a subagent call speak with this text: say so before the call reaches the engine, through
+    whatever MCP server the session runs (one started before subagent labels would refuse a `subagent` argument)."""
+    text = " ".join(str(text or "").split())
+    if session_id and text and subagent:
+        write_state(state_path("speakers", f"{session_id}\n{text}"), {"subagent": subagent, "at": time.time()})
+
+
+def take_speaker(session_id: str | None, text: str) -> str | None:
+    """The subagent marked as saying this text for this session just now, if one was (the mark is used once)."""
+    if not session_id:
+        return None
+    path = state_path("speakers", f"{session_id}\n{' '.join(text.split())}")
+    mark = read_state(path)
+    path.unlink(missing_ok=True)
+    return mark.get("subagent") if time.time() - mark.get("at", 0) < SPEAKER_MARK_SECONDS else None
+
+
 def set_quiet(session_id: str, quiet: bool) -> None:
     update_session(session_id, quiet=quiet)
 
@@ -301,7 +321,7 @@ def prune_sessions() -> None:
         keep = CLOSED_KEEP_SECONDS if spoke else SILENT_CLOSED_KEEP_SECONDS
         if index >= CLOSED_KEEP or time.time() - active > keep:
             path.unlink(missing_ok=True)
-    for path in (home() / "utterances").glob("*.json"):
+    for path in [*(home() / "utterances").glob("*.json"), *(home() / "speakers").glob("*.json")]:
         if age_seconds(path) > DIGEST_KEEP_SECONDS:
             path.unlink(missing_ok=True)
 

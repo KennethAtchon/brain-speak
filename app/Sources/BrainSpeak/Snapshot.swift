@@ -97,17 +97,19 @@ enum Snapshot {
 
     /// Two unheard skipped updates and seven spoken ones across the sample tabs.
     private static func sampleHistory(now: Double, home: String) -> [Utterance] {
-        func utterance(_ id: String, _ text: String, _ session: String, _ agent: String, _ folder: String, ago: Double, duration: Double, skipped: String? = nil) -> Utterance {
+        func utterance(_ id: String, _ text: String, _ session: String, _ agent: String, _ folder: String, ago: Double, duration: Double, skipped: String? = nil,
+                       subagent: String? = nil) -> Utterance {
             var json: [String: Any] = ["id": id, "text": text, "wav": "/dev/null", "session_id": session, "agent": agent,
                                        "cwd": "\(home)/code/\(folder)", "tty": "", "created_at": now - ago, "duration": duration]
             if let skipped { json["skipped"] = skipped }
+            if let subagent { json["subagent"] = subagent }
             return Utterance(json)!
         }
         return [
             utterance("s1", "Fixed my scraper; now pulling this month's top Shorts across a dozen searches.", "a", "Claude", "marketing-studio", ago: 40, duration: 9, skipped: "busy"),
             utterance("s2", "The render finished. Stills at 0:04 and 0:31 look right.", "ccc", "Codex", "music-video", ago: 95, duration: 7, skipped: "microphone"),
             utterance("r1", "Slice 7b is in and the preview test passes.", "bb", "Claude", "azelify", ago: 12, duration: 14),
-            utterance("r2", "Notes are saved in marketing studio under docs research.", "a", "Claude", "marketing-studio", ago: 120, duration: 22),
+            utterance("r2", "Notes are saved in marketing studio under docs research.", "a", "Claude", "marketing-studio", ago: 120, duration: 22, subagent: "Explore"),
             utterance("r3", "Stress test three passes now; indexing dropped to four seconds.", "dddd", "OpenCode", "ui-experiments", ago: 900, duration: 12),
             utterance("r7", "The new plan is written; the rig runs in a third of the time.", "eeeee", "Gemini", "azelify", ago: 60, duration: 8),
             utterance("r4", "The new writer is live in local dev and the old one is deleted.", "6f1c2a9e-0000-4000-8000-00000000c1a5", "Claude", "backend", ago: 7200, duration: 16),

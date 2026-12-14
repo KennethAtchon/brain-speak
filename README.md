@@ -188,6 +188,12 @@ recent Apple Silicon Mac with memory to spare (8-9 GB while it speaks; its serve
 them with OpenCode's own icon, the arrow brings OpenCode forward on that session's project (OpenCode's links open a
 project, not one session), and voice replies go to the session through the local OpenCode service.
 
+**Subagents?** A subagent that speaks is heard in its parent's tab, as the parent's session, and its update is
+labelled with it ("Explore subagent"), with no voice reply offered. Claude Code's hooks see a subagent's tool calls
+(`agent_type`); a hook that sees one call `speak` runs `brain-speak mark-speaker --session-id <parent> --subagent
+<type> --text <its text>` first, or the caller passes `subagent` to `speak` / `brain-speak say --subagent`. In
+OpenCode a subagent runs in a child session, named from that session's agent.
+
 **Can I answer by voice?** Yes, with OpenWhispr installed and its local model selected (it runs the
 transcription server Brain Speak uses). macOS asks once for microphone access. Replies go to Claude Code,
 Codex, OpenCode and Gemini tabs in iTerm2 or Terminal; turn the mic button in the popover off to stop listening after updates.
@@ -219,7 +225,11 @@ Open tabs come from Claude Code's live session registry (`~/.claude/sessions`) a
 still alive on its terminal; a `/clear` keeps the tab's mute. A process counts as a tab only while a terminal tab runs
 it: one left behind by a closed tab (adopted by launchd), or one another tool runs in a pseudo-terminal of its own (agy
 starting `claude -p`), is not a tab, so closing a terminal moves its session to Recently closed at once. A session in
-the OpenCode app (no terminal) counts while the app runs and the session was active in the last three hours. Gemini tabs are told apart by their Antigravity
+the OpenCode app (no terminal) counts while the app runs and the session was active in the last three hours. Since
+OpenCode 2, `opencode` in a terminal is a client of its background service (`opencode serve --service`), which runs the
+agents and their MCP servers, so a session records the service, not a terminal: it shows in the tab of the OpenCode
+client started on it (`--session`), else the newest one in its folder, while it has been active since that client
+started (`BrainSpeak --list-tabs` prints what the app sees). Gemini tabs are told apart by their Antigravity
 conversation id, and their hooks record Working and Idle, which the menu bar shows and voice replies check.
 
 ## Develop

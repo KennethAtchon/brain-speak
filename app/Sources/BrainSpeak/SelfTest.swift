@@ -64,6 +64,23 @@ enum SelfTest {
                    .hasSuffix("agy '--dangerously-skip-permissions' --conversation=\(uuid)") == true, "Gemini resumes by conversation id")
         expect(Terminal.resumeCommand(session("Codex", "codex-1234")) == nil, "a made-up id is not resumed")
 
+        let tui = OpenCodeTerminal.client(pid: 7, tty: "ttys010", cwd: "/tmp", arguments: ["opencode"], started: 100)
+        expect(tui?.directory == OpenCodeTerminal.normalized("/tmp") && tui?.session == nil, "a bare opencode in a tab is a client in its folder")
+        expect(OpenCodeTerminal.client(pid: 7, tty: "ttys010", cwd: "/tmp", arguments: ["opencode", "--auto", "-s", "ses_x", "/var"], started: 0)
+               .map { ($0.session, $0.directory) } ?? (nil, "") == ("ses_x", OpenCodeTerminal.normalized("/var")), "--session and a folder argument are read")
+        expect(OpenCodeTerminal.client(pid: 7, tty: "", cwd: "/tmp", arguments: ["opencode", "serve", "--service"], started: 0) == nil, "the service is not a client")
+        expect(OpenCodeTerminal.client(pid: 7, tty: "ttys010", cwd: "/tmp", arguments: ["opencode", "run", "fix it"], started: 0)?.directory
+               == OpenCodeTerminal.normalized("/tmp"), "opencode run's message is not a folder")
+        let served = session("OpenCode", "ses_y", ["cwd": "/tmp", "tty": "", "seen_at": 200.0])
+        expect(OpenCodeTerminal.client(for: served, among: [tui!])?.tty == "ttys010", "a service session shows in the client on its folder")
+        expect(OpenCodeTerminal.client(for: session("OpenCode", "ses_y", ["cwd": "/tmp", "tty": "", "seen_at": 50.0]), among: [tui!]) == nil,
+               "a session idle since before the client started is closed")
+        expect(OpenCodeTerminal.client(for: session("OpenCode", "ses_y", ["cwd": "/elsewhere", "tty": "", "seen_at": 200.0]), among: [tui!]) == nil,
+               "a client in another folder is not the session's tab")
+        let explore = Utterance(["id": "u", "wav": "/dev/null", "session_id": "s", "agent": "Claude", "cwd": "/x/azelify", "subagent": "Explore"])!
+        expect(explore.source == "azelify · Claude · Explore subagent", "a subagent's update is labelled with it")
+        expect(MainActor.assumeIsolated { !Conversation.canReply(explore) }, "a subagent's update does not open a voice reply")
+
         failures.forEach { print("FAIL: \($0)") }
         print(failures.isEmpty ? "self-test: all rules hold" : "self-test: \(failures.count) broken")
         return failures.isEmpty ? 0 : 1
@@ -71,6 +88,16 @@ enum SelfTest {
 
     /// `BrainSpeak --listen-test`: listen once the way a voice reply does (8 s to start talking), then transcribe
     /// what was heard through OpenWhispr. Nothing is typed anywhere.
+    /// `BrainSpeak --list-tabs`: the Agents page as the app sees it now, open tabs then closed sessions, one per line.
+    @MainActor static func listTabs() -> Int32 {
+        let (tabs, closed) = SessionScan(titles: ClaudeTitles()).scan()
+        for tab in tabs {
+            print("open   \(tab.session.agent)\t\(tab.session.tty.isEmpty ? "-" : tab.session.tty)\t\(tab.session.id)\t\(tab.session.title)\t(\(tab.members.count) session\(tab.members.count == 1 ? "" : "s"))")
+        }
+        for session in closed { print("closed \(session.agent)\t\(session.tty.isEmpty ? "-" : session.tty)\t\(session.id)\t\(session.title)") }
+        return 0
+    }
+
     @MainActor static func listen() -> Int32 {
         final class Result { var outcome: Listener.Outcome?; var peak: Float = 0; var text = "" }
         let result = Result()

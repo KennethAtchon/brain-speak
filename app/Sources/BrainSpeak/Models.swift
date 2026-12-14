@@ -17,6 +17,8 @@ struct Utterance: Identifiable, Equatable {
     let heardAt: Double?
     /// "approval": a tab announcing it waits for the user.
     let kind: String?
+    /// Said by a subagent of the session (its agent type, such as Explore), not the main agent of the tab.
+    let subagent: String?
     /// The user's own voice reply to a tab, saved by the app after it was sent.
     let fromUser: Bool
     /// A Qwen update still being made: its samples so far (float32 mono at sampleRate); the WAV follows.
@@ -38,6 +40,7 @@ struct Utterance: Identifiable, Equatable {
         skipped = (json["skipped"] as? String)?.nonEmpty
         heardAt = json["heard_at"] as? Double
         kind = (json["kind"] as? String)?.nonEmpty
+        subagent = (json["subagent"] as? String)?.nonEmpty
         fromUser = json["from_user"] as? Bool ?? false
         stream = (json["stream"] as? String)?.nonEmpty.map { URL(fileURLWithPath: $0) }
         sampleRate = json["sample_rate"] as? Double ?? Double(json["sample_rate"] as? Int ?? 24000)
@@ -46,7 +49,9 @@ struct Utterance: Identifiable, Equatable {
     var unheard: Bool { skipped != nil && heardAt == nil }
     var folder: String { cwd.isEmpty ? "" : URL(fileURLWithPath: cwd).lastPathComponent }
     var heading: String { [folder, title].filter { !$0.isEmpty }.joined(separator: " · ").nonEmpty ?? "Brain Speak" }
-    var source: String { [folder, agent].filter { !$0.isEmpty }.joined(separator: " · ") }
+    var source: String { [folder, agent, speaker ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") }
+    /// "Explore subagent" for a subagent's update; nil for the tab's main agent.
+    var speaker: String? { subagent.map { "\($0) subagent" } }
     var skipLabel: String { skipped == "microphone" ? "Skipped · mic on" : skipped == "paused" ? "Paused" : skipped == "waited" ? "Waited too long" : "Skipped" }
     var skipReason: String {
         switch skipped {

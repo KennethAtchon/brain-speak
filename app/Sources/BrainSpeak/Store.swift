@@ -240,9 +240,16 @@ final class Store: ObservableObject {
     func resume(_ session: Session) { Terminal.resume(session) }
     func goToTab(_ tty: String) { Terminal.show(tty: tty) }
 
-    /// Bring a tab forward: its terminal tab, or for a session in the OpenCode app (no terminal), OpenCode on its project.
+    /// Bring a tab forward: its terminal tab, or for a session OpenCode's service runs (no terminal of its own), the
+    /// OpenCode client in a terminal tab on its folder, else the OpenCode app on its project.
     func show(agent: String, tty: String, cwd: String) {
-        if tty.isEmpty, agent == "OpenCode" { return OpenCodeApp.open(project: cwd) }
+        if tty.isEmpty, agent == "OpenCode" {
+            let folder = OpenCodeTerminal.normalized(cwd)
+            if let client = OpenCodeTerminal.clients().filter({ $0.directory == folder }).max(by: { $0.started < $1.started }) {
+                return Terminal.show(tty: client.tty)
+            }
+            return OpenCodeApp.open(project: cwd)
+        }
         Terminal.show(tty: tty)
     }
 

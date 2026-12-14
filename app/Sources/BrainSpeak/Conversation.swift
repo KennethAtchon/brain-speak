@@ -36,9 +36,10 @@ final class Conversation: ObservableObject {
 
     static let agents: Set = ["Claude", "Codex", "OpenCode", "Gemini"]
 
-    /// Updates from agent tabs take voice replies; approval announcements and the user's own replies do not.
+    /// Updates from agent tabs take voice replies; approval announcements, the user's own replies and a subagent's
+    /// updates do not (a subagent cannot be answered, and its tab is busy running it).
     static func canReply(_ item: Utterance) -> Bool {
-        agents.contains(item.agent) && item.kind != "approval" && !item.fromUser && item.sessionId != nil
+        agents.contains(item.agent) && item.kind != "approval" && !item.fromUser && item.subagent == nil && item.sessionId != nil
     }
 
     /// A live update finished playing to the end. Nothing is heard while another app records (dictation into

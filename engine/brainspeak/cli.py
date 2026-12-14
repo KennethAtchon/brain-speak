@@ -1,8 +1,9 @@
 """brain-speak command line.
 
-  brain-speak say "text" [--session-id ID] [--voice af_heart] [--background] [--output file.m4a]
+  brain-speak say "text" [--session-id ID] [--subagent Explore] [--voice af_heart] [--background] [--output file.m4a]
   brain-speak register [--event session|prompt|stop] < hook-payload.json   (Claude Code / Codex / Gemini hook)
   brain-speak notify < hook-payload.json                               (Claude Code Notification hook)
+  brain-speak mark-speaker --session-id ID --subagent NAME --text "…"  (a tool hook: this subagent is about to say this)
   brain-speak quiet|unquiet --session-id ID
   brain-speak voices | status
   brain-speak setup [--kokoro] [--qwen] [--engine kokoro|qwen] [--yes]  (download voices, build the app, connect agents)
@@ -74,11 +75,11 @@ def cmd_say(args: argparse.Namespace) -> dict:
     allowed, reason = state.speech_status(session_id)
     if not allowed:
         return {"status": "suppressed", "reason": reason}
-    kind = getattr(args, "kind", None)
+    kind, subagent = getattr(args, "kind", None), speech.subagent_label(getattr(args, "subagent", None))
     if args.background:
         forward = ["say", text, "--tts", args.tts] + (["--session-id", session_id] if session_id else []) + (["--voice", args.voice] if args.voice else [])
-        return background(forward + (["--kind", kind] if kind else []))
-    return speech.speak(text, session_id, voice=args.voice, backend=args.tts, kind=kind)
+        return background(forward + (["--kind", kind] if kind else []) + (["--subagent", subagent] if subagent else []))
+    return speech.speak(text, session_id, voice=args.voice, backend=args.tts, kind=kind, subagent=subagent)
 
 
 QUIET_PROMPTS = {"quiet this session", "mute this session"}
@@ -90,19 +91,20 @@ GEMINI_STATUS = {"prompt": "busy", "stop": "idle"}  # the menu bar shows a Gemin
 
 
 def hook_event(payload: dict, event: str) -> dict:
-    """One shape for every agent's hook payload. Claude Code and Codex send snake_case keys. Antigravity (Gemini)
-    sends camelCase with the event's own name, and fires PreInvocation before every model call of a turn
-    (invocationNum 0 is the user's prompt), so only that first call counts as a prompt."""
+    """One shape for every agent's hook payload. Claude Code, Codex and the OpenCode plugin send snake_case keys (the
+    plugin adds the session's `title`). Antigravity (Gemini) sends camelCase with the event's own name, and fires
+    PreInvocation before every model call of a turn (invocationNum 0 is the user's prompt), so only that first call
+    counts as a prompt."""
     if "conversationId" not in payload:
         return {"session_id": str(payload.get("session_id") or ""), "event": event, "cwd": payload.get("cwd"),
                 "transcript": payload.get("transcript_path"), "prompt": payload.get("prompt") if event == "prompt" else None,
-                "gemini": False, "repeat": False}
+                "title": str(payload.get("title") or "").strip() or None, "gemini": False, "repeat": False}
     event = GEMINI_EVENTS.get(str(payload.get("hookEventName")), event)
     workspaces = payload.get("workspacePaths") or []
     repeat = event == "prompt" and payload.get("invocationNum", 0) != 0
     return {"session_id": str(payload.get("conversationId") or ""), "event": event,
             "cwd": payload.get("cwd") or (workspaces[0] if workspaces else None), "transcript": None,
-            "prompt": payload.get("lastUserInput") if event == "prompt" else None, "gemini": True, "repeat": repeat}
+            "prompt": payload.get("lastUserInput") if event == "prompt" else None, "title": None, "gemini": True, "repeat": repeat}
 
 
 def cmd_register(args: argparse.Namespace) -> dict:
@@ -117,7 +119,7 @@ def cmd_register(args: argparse.Namespace) -> dict:
     prompt = hook["prompt"]
     was_quiet = bool(state.session(session_id).get("quiet"))
     state.remember_session(session_id, cwd=hook["cwd"], transcript=hook["transcript"], prompt=prompt,
-                           title=state.gemini_title(session_id) if hook["gemini"] else None)
+                           title=state.gemini_title(session_id) if hook["gemini"] else hook["title"])
     if hook["gemini"] and hook["event"] in GEMINI_STATUS:
         state.update_session(session_id, status=GEMINI_STATUS[hook["event"]])
     spoken = str(prompt or "").strip().lower().rstrip(".!")
@@ -190,12 +192,17 @@ def main(argv: list[str] | None = None) -> int:
     say.add_argument("--background", action="store_true", help="return at once; speech plays in a detached process")
     say.add_argument("--output", help="write .wav/.m4a/.mp4 and play nothing")
     say.add_argument("--kind", choices=("approval",), help="an agent waiting for the user: waits for the speaker, never skipped as a duplicate")
+    say.add_argument("--subagent", help="the speaker is this subagent of the session (its agent type, such as Explore): same tab, labelled")
     register = sub.add_parser("register", help="hook: record the session's tab, folder and title from a JSON payload on stdin")
     register.add_argument("--event", choices=("session", "prompt", "stop"), default="session")
     register.add_argument("--remind", action="store_true", help="also return context telling the model to use the speak tool")
     for name in ("quiet", "unquiet"):
         sub.add_parser(name).add_argument("--session-id", required=True)
     sub.add_parser("notify", help="hook: speak a Claude Code Notification (approval or input needed) from a JSON payload on stdin")
+    mark = sub.add_parser("mark-speaker", help="hook: the session's subagent NAME is about to say TEXT, so its update is labelled")
+    mark.add_argument("--session-id", required=True)
+    mark.add_argument("--subagent", required=True)
+    mark.add_argument("--text", required=True)
     sub.add_parser("voices", help="each engine's voices in the local models")
     sub.add_parser("status")
     from . import setup
@@ -214,6 +221,9 @@ def main(argv: list[str] | None = None) -> int:
         result = {"session_id": args.session_id, "quiet": args.command == "quiet"}
     elif args.command == "notify":
         result = cmd_notify(args)
+    elif args.command == "mark-speaker":
+        state.mark_speaker(args.session_id, args.text, speech.subagent_label(args.subagent) or "")
+        result = {"session_id": args.session_id, "marked": True}
     elif args.command == "voices":
         result = {"engine": tts.engine()} | voice_list()
     elif args.command == "setup":

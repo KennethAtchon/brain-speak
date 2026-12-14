@@ -132,6 +132,52 @@ class SpeechRules(unittest.TestCase):
         self.assertEqual(self.spoken[-1], "music video: The render finished")
         self.assertEqual(history.items()[0]["text"], "The render finished")
 
+    def test_a_subagent_speaks_in_its_parents_tab_and_its_update_is_labelled(self):
+        state.remember_session("tab-s", cwd="/Users/someone/code/azelify", process={})
+        speech.speak("Found three callers", "tab-s", subagent="  Explore ")
+        saved = history.items()[0]
+        self.assertEqual((saved["session_id"], saved["subagent"], saved["text"]), ("tab-s", "Explore", "Found three callers"))
+        self.assertEqual(self.spoken[-1], "Found three callers", "said as written while announce is off")
+        state.write_state(state.home() / "settings.json", {"announce": True})
+        speech.speak("Done reading", "tab-s", subagent="Explore")
+        self.assertEqual(self.spoken[-1], "azelify, Explore subagent: Done reading")
+        speech.speak("The main answer", "tab-s")
+        self.assertNotIn("subagent", history.items()[0])
+
+    def test_a_hooks_mark_labels_the_subagents_update_once(self):
+        state.remember_session("tab-m", cwd="/x/azelify", process={})
+        state.mark_speaker("tab-m", "Found  three callers", "Explore")
+        speech.speak("Found three callers", "tab-m")
+        self.assertEqual(history.items()[0]["subagent"], "Explore")
+        speech.speak("Something else", "tab-m")
+        self.assertNotIn("subagent", history.items()[0])
+        state.mark_speaker("tab-m", "Old news", "Explore")
+        path = state.state_path("speakers", "tab-m\nOld news")
+        state.write_state(path, state.read_state(path) | {"at": time.time() - 600})
+        speech.speak("Old news", "tab-m")
+        self.assertNotIn("subagent", history.items()[0], "a stale mark is ignored")
+        with mock.patch.object(sys, "stdout", io.StringIO()):
+            cli.main(["mark-speaker", "--session-id", "tab-m", "--subagent", "explore", "--text", "From OpenCode"])
+        speech.speak("From OpenCode", "tab-m")
+        self.assertEqual(history.items()[0]["subagent"], "explore")
+
+    def test_the_say_command_passes_the_subagent_on(self):
+        with mock.patch.object(speech, "speak", return_value={"status": "completed"}) as speak, \
+                mock.patch.object(cli, "background", return_value={"status": "started"}) as background, \
+                mock.patch.object(sys, "stdout", io.StringIO()):
+            cli.main(["say", "hello", "--session-id", "tab-c", "--subagent", "Explore"])
+            self.assertEqual(speak.call_args.kwargs["subagent"], "Explore")
+            cli.main(["say", "hello", "--session-id", "tab-c", "--subagent", "Explore", "--background"])
+            self.assertEqual(background.call_args.args[0][-2:], ["--subagent", "Explore"])
+
+    def test_an_opencode_prompt_registers_its_tab_with_the_sessions_title(self):
+        payload = {"session_id": "ses_abc", "cwd": "/x/marketing-studio", "prompt": "make the loop", "title": "Frame Chaos loop"}
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))):
+            self.assertEqual(cli.cmd_register(argparse.Namespace(event="prompt", remind=False)), {})
+        entry = state.session("ses_abc")
+        self.assertEqual((entry["cwd"], entry["title"], entry["last_prompt"]), ("/x/marketing-studio", "Frame Chaos loop", "make the loop"))
+        self.assertIn("ses_abc", state.floor_holders(), "the prompted tab has the floor")
+
     def test_closed_tabs_are_forgotten_and_open_ones_kept(self):
         now = time.time()
         sessions = {

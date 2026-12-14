@@ -43,8 +43,11 @@ def time_limit(text: str, seconds: float = 0) -> float:
 
 
 def speak(text: str, session_id: str | None = None, *, voice: str | None = None, backend: str = "auto",
-          kind: str | None = None) -> dict:
+          kind: str | None = None, subagent: str | None = None) -> dict:
+    """Speak for a session. `subagent` names the agent's helper when one is speaking (Claude Code's agent type, such as
+    Explore, or OpenCode's agent): it speaks in its parent's tab, as the parent's session, and is labelled as such."""
     text = " ".join(text.split())
+    subagent = subagent_label(subagent or state.take_speaker(session_id, text))
     if not text:
         return {"status": "failed", "reason": "empty-text"}
     allowed, reason = state.speech_status(session_id)
@@ -63,11 +66,12 @@ def speak(text: str, session_id: str | None = None, *, voice: str | None = None,
                 if item:
                     history.save(history.read(item["id"]) | {"skipped": "waited"})
                 else:
-                    item, _ = record(text, session_id, voice=voice, backend=backend, kind=kind, skipped="waited")
+                    item, _ = record(text, session_id, voice=voice, backend=backend, kind=kind, skipped="waited", subagent=subagent)
                 item, stream = finish_stream(item, stream)
                 return {"status": "suppressed", "reason": "speech-busy", "saved": item["id"]}
             if item is None:
-                item, stream = record(text, session_id, voice=voice, backend=backend, kind=kind, stream=state.app_alive())
+                item, stream = record(text, session_id, voice=voice, backend=backend, kind=kind, stream=state.app_alive(),
+                                      subagent=subagent)
             if session_id:
                 state.update_session(session_id, last_spoken_at=time.time())
             limit = time_limit(text, item["duration"])
@@ -106,10 +110,18 @@ def repeated(text: str, session_id: str | None) -> bool:
     return False
 
 
-def spoken_text(text: str, info: dict, settings: dict) -> str:
-    """With "announce" on, an update starts with its project's name, so the ear can tell tabs apart."""
+def subagent_label(name: str | None) -> str | None:
+    """An agent type as shown and said: one line, at most 40 characters; None for the main agent."""
+    label = " ".join(str(name or "").split())[:40].strip()
+    return label or None
+
+
+def spoken_text(text: str, info: dict, settings: dict, subagent: str | None = None) -> str:
+    """With "announce" on, an update starts with its project's name, and a subagent's with its own name too, so the ear
+    can tell tabs and helpers apart."""
     project = Path(info.get("cwd") or "").name.replace("-", " ").replace("_", " ").strip()
-    return f"{project}: {text}" if settings.get("announce") and project else text
+    speaker = ", ".join(part for part in (project, f"{subagent} subagent" if subagent else "") if part)
+    return f"{speaker}: {text}" if settings.get("announce") and speaker else text
 
 
 def engine_voice(session_id: str | None, settings: dict, engine: str, asked: str | None) -> str:
@@ -121,7 +133,7 @@ def engine_voice(session_id: str | None, settings: dict, engine: str, asked: str
 
 
 def record(text: str, session_id: str | None, *, voice: str | None, backend: str, kind: str | None = None,
-           skipped: str | None = None, stream: bool = False) -> tuple[dict, "tts.Stream | None"]:
+           skipped: str | None = None, stream: bool = False, subagent: str | None = None) -> tuple[dict, "tts.Stream | None"]:
     """Synthesize the update into the history folder and save it (skipped: why it could not play). With `stream` and
     the Qwen engine it returns as soon as the first audio is on disk, with the Stream still making the rest."""
     settings = state.settings()
@@ -131,7 +143,7 @@ def record(text: str, session_id: str | None, *, voice: str | None, backend: str
     instruct = (settings.get("qwen_style") or "").strip() or None
     item_id = history.new_id()
     wav = history.folder() / f"{item_id}.wav"
-    words = spoken_text(text, info, settings)
+    words = spoken_text(text, info, settings, subagent)
     live = None
     if stream and not skipped and engine == "qwen":
         live = tts.start_stream(words, voice, wav, history.folder() / f"{item_id}.pcm", instruct)
@@ -147,6 +159,8 @@ def record(text: str, session_id: str | None, *, voice: str | None, backend: str
         item["skipped"] = skipped
     if kind:
         item["kind"] = kind
+    if subagent:
+        item["subagent"] = subagent
     history.save(item)
     history.prune()
     state.prune_sessions()

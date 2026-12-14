@@ -20,6 +20,7 @@ SPEAK = {
             "text": {"type": "string", "description": "What to say, written for the ear."},
             "session_id": {"type": "string", "description": "Your conversation id, if you know it; it keeps per-tab mute."},
             "voice": {"type": "string", "description": "Optional voice of the engine in use: Kokoro (af_heart) or Qwen (ryan). Usually leave it out: each tab has its own."},
+            "subagent": {"type": "string", "description": "Only when you are a subagent: your agent type (such as Explore). Pass your parent's session_id; the update is labelled as yours."},
         },
         "required": ["text"],
     },
@@ -38,7 +39,8 @@ def handle(message: dict) -> dict | None:
     elif method == "tools/call" and message.get("params", {}).get("name") == "speak":
         values = message["params"].get("arguments") or {}
         outcome = cli.cmd_say(argparse.Namespace(text=[str(values.get("text", ""))], session_id=values.get("session_id") or None,
-                                                 voice=values.get("voice") or None, tts="auto", background=True, output=None))
+                                                 voice=values.get("voice") or None, tts="auto", background=True, output=None,
+                                                 subagent=values.get("subagent") or None))
         result = {"content": [{"type": "text", "text": json.dumps(outcome)}], "isError": outcome.get("status") == "failed"}
     elif method == "ping":
         result = {}

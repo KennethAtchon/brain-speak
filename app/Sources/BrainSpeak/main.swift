@@ -102,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 let arguments = CommandLine.arguments
 if let index = arguments.firstIndex(of: "--theme"), index + 1 < arguments.count { MainActor.assumeIsolated { _ = Theme.use(arguments[index + 1]) } }
 if arguments.contains("--self-test") { exit(SelfTest.run()) }
+if arguments.contains("--list-tabs") { exit(MainActor.assumeIsolated { SelfTest.listTabs() }) }
 if arguments.contains("--listen-test") { exit(MainActor.assumeIsolated { SelfTest.listen() }) }
 if let index = arguments.firstIndex(of: "--check-tab"), index + 1 < arguments.count { exit(SelfTest.checkTab(arguments[index + 1])) }
 if let index = arguments.firstIndex(of: "--snapshot-menu"), index + 1 < arguments.count {

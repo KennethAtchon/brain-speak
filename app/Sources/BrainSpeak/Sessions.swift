@@ -62,9 +62,9 @@ enum ClaudeRegistry {
 }
 
 /// Open tabs: Claude's live registry (~/.claude/sessions/<pid>.json) plus any other agent whose recorded
-/// process is still alive on the same tty, in a terminal tab (Terminal.inTab), or a session in the OpenCode app (no
-/// tty, its service alive). Every other recorded session is closed: a closed tab moves there at once, resumable.
-/// The engine prunes them.
+/// process is still alive on the same tty, in a terminal tab (Terminal.inTab); a session OpenCode's background service
+/// runs (no tty) shown by an OpenCode client in a terminal tab (OpenCodeTerminal), or in the OpenCode app. Every other
+/// recorded session is closed: a closed tab moves there at once, resumable. The engine prunes them.
 @MainActor
 struct SessionScan {
     let titles: ClaudeTitles
@@ -81,8 +81,15 @@ struct SessionScan {
             open.append((key, current))
         }
         var closed: [Session] = []
+        var terminals: [String: String] = [:]  // a tab of service sessions → the tty of the OpenCode client showing them
+        let clients = known.contains { $0.agent == "OpenCode" && $0.tty.isEmpty } ? OpenCodeTerminal.clients() : []
         for session in known {
-            if let tty = Terminal.liveTTY(session.pid), tty == session.tty, session.agent != "Claude",
+            if session.agent == "OpenCode", session.tty.isEmpty, let client = OpenCodeTerminal.client(for: session, among: clients) {
+                let key = "\(client.pid)|\(client.tty)"
+                if byTab[key] == nil { open.append((key, session)) }
+                byTab[key, default: []].append(session)
+                terminals[key] = client.tty
+            } else if let tty = Terminal.liveTTY(session.pid), tty == session.tty, session.agent != "Claude",
                tty.isEmpty ? openInOpenCodeApp(session) : Terminal.inTab(session.pid) {
                 let key = "\(session.pid)|\(tty)"
                 if byTab[key] == nil { open.append((key, session)) }
@@ -91,7 +98,10 @@ struct SessionScan {
         }
         let tabs = open.map { key, first in
             let members = byTab[key] ?? [first]
-            let shown = first.agent == "Claude" ? first : members.max { $0.activeAt < $1.activeAt } ?? first
+            var shown = first.agent == "Claude" ? first : members.max { $0.activeAt < $1.activeAt } ?? first
+            // shown in the client's terminal tab (for jumping to it); the session file keeps no tty, so replies go
+            // through OpenCode's service (OpenCodeReply)
+            if let tty = terminals[key] { shown.state["tty"] = tty }
             return Tab(id: key, session: shown, members: members)
         }
         return (tabs.sorted { $0.session.activeAt > $1.session.activeAt }, closed.sorted { $0.activeAt > $1.activeAt })

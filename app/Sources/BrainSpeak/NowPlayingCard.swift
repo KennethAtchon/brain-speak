@@ -9,7 +9,7 @@ struct NowPlayingCard: View {
 
     var subtitle: String {
         guard let item else { return "Agents speak here when they call speak" }
-        var parts = [agentGroupName(item.agent)].filter { !$0.isEmpty }
+        var parts = [agentGroupName(item.agent), item.speaker ?? ""].filter { !$0.isEmpty }
         if let tab = store.terminalTabName(item.tty) { parts.append(tab) } else if !item.tty.isEmpty { parts.append(item.tty) }
         parts.append(player.isActive ? "started \(clock(store.now.timeIntervalSince(player.startedAt))) ago" : ago(item.createdAt, now: store.now))
         if !player.queued.isEmpty { parts.append("\(player.queued.count) more queued") }
