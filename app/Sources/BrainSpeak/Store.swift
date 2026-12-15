@@ -149,9 +149,18 @@ final class Store: ObservableObject {
         refresh()
     }
 
+    /// Every open tab, and every other live session too: one with no terminal tab of its own (a headless `codex exec`
+    /// another agent started) is not listed, yet speaks.
     func muteAll() {
         let quiet = !allMuted
         for tab in tabs { setQuiet(tab, quiet) }
+        let listed = Set(tabs.flatMap(\.memberIds))
+        forEachSessionFile { state in
+            guard let id = state["session_id"] as? String, !listed.contains(id), let pid = state["pid"] as? Int, pid > 0,
+                  kill(pid_t(pid), 0) == 0 else { return }
+            state["quiet"] = quiet
+        }
+        refresh()  // the player stops a muted session's update on its next tick
     }
 
     /// The main voice of the engine in use, and its voice list.

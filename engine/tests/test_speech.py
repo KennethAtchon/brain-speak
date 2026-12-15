@@ -436,6 +436,81 @@ class SpeechRules(unittest.TestCase):
         self.assertEqual(result["player"], "afplay")
         self.assertEqual(list(requests.glob("*.json")), [])
 
+    def test_turned_off_nothing_speaks_and_afplay_never_takes_over_from_the_quit_app(self):
+        """Ken 2026-12-15: quitting the menu-bar app (which turns Brain Speak off) left the engine speaking through
+        afplay, both the updates already waiting and later ones."""
+        requests = state.home() / "requests"
+
+        def app_quits():
+            time.sleep(0.5)
+            state.turn_off("app-quit")  # the app writes off.json as it quits, before its heartbeat goes stale
+
+        with mock.patch.object(state, "app_alive", side_effect=lambda: not state.is_off()):
+            threading.Thread(target=app_quits, daemon=True).start()
+            waiting = speech.speak("Handed to the app, which quits before playing it", "tab-f")
+        self.assertEqual((waiting["status"], waiting["reason"]), ("suppressed", "brain-speak-off"))
+        self.assertEqual(list(requests.glob("*.json")), [])
+        speech.play_with_afplay.assert_not_called()
+        later = speech.speak("A later update", "tab-f")
+        self.assertEqual((later["status"], later["reason"]), ("suppressed", "brain-speak-off"))
+        self.assertEqual(len(history.items()), 1)  # the later one is not even made
+        state.turn_on()
+        self.assertEqual(speech.speak("Back on", "tab-f")["status"], "completed")
+
+    def test_an_update_waiting_for_the_speaker_gives_up_when_brain_speak_is_turned_off(self):
+        state.home().mkdir(parents=True, exist_ok=True)
+        with (state.home() / "playback.lock").open("a+") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            threading.Timer(0.4, state.turn_off, args=("cli",)).start()
+            started = time.monotonic()
+            result = speech.speak("Waiting behind another update", "tab-g")
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual((result["status"], result["reason"]), ("suppressed", "brain-speak-off"))
+        self.assertEqual(history.items(), [])  # not saved as skipped: off silences like a mute
+
+    def test_turning_brain_speak_off_stops_the_afplay_playing_now(self):
+        self.patches[-1].stop()  # play_with_afplay for real (only that patch: the others keep the real state folder out)
+        self.patches.pop()
+        player = Path(self.home.name) / "fake-afplay"
+        player.write_text("#!/bin/sh\nexec sleep 30\n")
+        player.chmod(0o755)
+        wav = Path(self.home.name) / "update.wav"
+        wav.write_bytes(b"RIFF")
+        item = {"id": "20261215-000000-abcdef", "session_id": "tab-h", "wav": str(wav), "duration": 20.0}
+        threading.Timer(0.5, state.turn_off, args=("app-quit",)).start()
+        with mock.patch.object(speech.shutil, "which", return_value=str(player)):
+            started = time.monotonic()
+            result = speech.play_with_afplay(item, 60)
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual((result["status"], result["reason"]), ("cancelled", "brain-speak-off"))
+        self.assertEqual(state.read_state(state.home() / "playback.json")["status"], "finished")
+
+    def test_the_off_and_on_commands_and_what_agents_are_told(self):
+        with mock.patch("sys.stdout", new_callable=io.StringIO):
+            cli.main(["off"])
+            self.assertTrue(state.is_off())
+            self.assertFalse(cli.cmd_status(argparse.Namespace())["on"])
+            said = cli.cmd_say(argparse.Namespace(text=["Hello"], session_id="tab-i", voice=None, tts="auto", background=True,
+                                                   output=None, subagent=None))
+            self.assertEqual(said, {"status": "suppressed", "reason": "brain-speak-off"})
+            with mock.patch("sys.stdin", io.StringIO(json.dumps({"session_id": "tab-i", "cwd": "/tmp"}))):
+                note = cli.cmd_register(argparse.Namespace(event="session", remind=True))
+            self.assertIn("turned off", note["hookSpecificOutput"]["additionalContext"])
+            cli.main(["on"])
+        self.assertFalse(state.is_off())
+
+    def test_the_warm_voice_server_exits_once_brain_speak_is_turned_off(self):
+        from brainspeak import voice_server
+        fake = mock.MagicMock()
+        modules = {"mlx_audio": fake, "mlx_audio.tts": fake, "mlx_audio.tts.utils": fake}
+        sock = state.home() / tts.WARM_SOCKET
+        state.turn_off("app-quit")
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(voice_server, "OFF_CHECK_SECONDS", 0.2):
+            started = time.monotonic()
+            self.assertEqual(voice_server.serve(sock, "kokoro", "model"), 0)
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertFalse(sock.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,7 @@
   brain-speak notify < hook-payload.json                               (Claude Code Notification hook)
   brain-speak mark-speaker --session-id ID --subagent NAME --text "…"  (a tool hook: this subagent is about to say this)
   brain-speak quiet|unquiet --session-id ID
+  brain-speak off|on                                                   (turn all speech off, stopping what plays now; or back on)
   brain-speak voices | status
   brain-speak setup [--kokoro] [--qwen] [--engine kokoro|qwen] [--yes]  (download voices, build the app, connect agents)
   brain-speak mcp                                                      (stdio MCP server with a `speak` tool)
@@ -128,9 +129,12 @@ def cmd_register(args: argparse.Namespace) -> dict:
     if not args.remind or hook["event"] not in {"session", "prompt"}:
         return {}
     quiet = bool(state.session(session_id).get("quiet"))
-    note = (f"Brain Speak: call the `speak` tool with a short spoken version of meaningful replies and progress "
-            f"(session_id {session_id}). Do not retry busy or duplicate suppression."
-            + (" This session is quiet; do not speak." if quiet else ""))
+    if state.is_off():
+        note = "Brain Speak is turned off; do not call the `speak` tool."
+    else:
+        note = (f"Brain Speak: call the `speak` tool with a short spoken version of meaningful replies and progress "
+                f"(session_id {session_id}). Do not retry busy or duplicate suppression."
+                + (" This session is quiet; do not speak." if quiet else ""))
     if hook["gemini"]:
         # Antigravity keeps an injected system message for the rest of the conversation, so Gemini is told once at
         # the start and again only when a prompt mutes or unmutes its tab.
@@ -172,7 +176,7 @@ def cmd_notify(_: argparse.Namespace) -> dict:
 
 def cmd_status(_: argparse.Namespace) -> dict:
     saved = history.items()
-    return {"home": str(state.home()), "app_running": state.app_alive(), "settings": state.settings(),
+    return {"home": str(state.home()), "on": not state.is_off(), "app_running": state.app_alive(), "settings": state.settings(),
             "engine": tts.engine(), "installed": {name: tts.installed(name) for name in tts.ENGINES},
             "mlx_python": tts.mlx_python(), "voices": len(tts.voices(tts.engine())),
             "unheard": sum(history.unheard(item) for item in saved),
@@ -198,6 +202,8 @@ def main(argv: list[str] | None = None) -> int:
     register.add_argument("--remind", action="store_true", help="also return context telling the model to use the speak tool")
     for name in ("quiet", "unquiet"):
         sub.add_parser(name).add_argument("--session-id", required=True)
+    sub.add_parser("off", help="turn Brain Speak off: nothing speaks, and what is playing or waiting stops (as quitting the app does)")
+    sub.add_parser("on", help="turn Brain Speak back on (as opening the app does)")
     sub.add_parser("notify", help="hook: speak a Claude Code Notification (approval or input needed) from a JSON payload on stdin")
     mark = sub.add_parser("mark-speaker", help="hook: the session's subagent NAME is about to say TEXT, so its update is labelled")
     mark.add_argument("--session-id", required=True)
@@ -219,6 +225,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command in {"quiet", "unquiet"}:
         state.set_quiet(args.session_id, args.command == "quiet")
         result = {"session_id": args.session_id, "quiet": args.command == "quiet"}
+    elif args.command in {"off", "on"}:
+        state.turn_off("cli") if args.command == "off" else state.turn_on()
+        result = {"on": args.command == "on"}
     elif args.command == "notify":
         result = cmd_notify(args)
     elif args.command == "mark-speaker":

@@ -14,8 +14,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var hosting: NSHostingController<PopoverView>!
     var timers: [Timer] = []
     private var iconSymbol = ""
+    private var poweringOff = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Files.turnOn()  // opening the app turns Brain Speak back on
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poweringOff = true }
+        }
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.autosaveName = "BrainSpeak"
         status.button?.target = self
@@ -91,6 +96,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.refresh()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    }
+
+    /// Quitting turns Brain Speak off, so the engine stops what it is playing and waiting instead of carrying on through
+    /// afplay. Logging out or shutting down leaves it on: the app starts again at login.
+    func applicationWillTerminate(_ notification: Notification) {
+        guard !poweringOff else { return }
+        Files.turnOff()
+        player.stop()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

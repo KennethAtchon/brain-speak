@@ -7,6 +7,8 @@ Layout (default ~/Library/Application Support/Brain Speak/voice, override with B
   voices.json                 each engine's voices in the local models and which engines are installed, for the app
   playback.json               what is playing now, written by whoever plays
   app.json                    the app's heartbeat; when fresh, the app plays and the engine hands over
+  off.json                    Brain Speak is turned off (quitting the app, or `brain-speak off`): nothing speaks until it is
+                              turned on again (opening the app, or `brain-speak on`)
   requests/<id>.json          an utterance handed to the app to play
   recent/<id>.json + .wav     saved updates, spoken and skipped (history.py)
   utterances/<sha256(id)>.json  the last text each session said, for duplicate suppression
@@ -233,7 +235,25 @@ def paused_for(item_id: str) -> bool:
     return bool(control.get("paused")) and control.get("id") == item_id
 
 
+def is_off() -> bool:
+    """Whether the user turned Brain Speak off. Without the app the engine plays through afplay, so quitting the app
+    alone would not silence it (Ken 2026-12-15: "I used the menu-bar Quit; it still spoke")."""
+    return (home() / "off.json").exists()
+
+
+def turn_off(by: str) -> None:
+    write_state(home() / "off.json", {"at": time.time(), "by": by})
+
+
+def turn_on() -> None:
+    (home() / "off.json").unlink(missing_ok=True)
+
+
 def speech_status(session_id: str | None) -> tuple[bool, str]:
+    """Whether this session may speak now. Asked before an update is made and again while it waits and plays, so turning
+    Brain Speak off or muting the tab also ends what is playing or waiting."""
+    if is_off():
+        return False, "brain-speak-off"
     if session(session_id).get("quiet"):
         return False, "quiet-session"
     return True, "allowed"

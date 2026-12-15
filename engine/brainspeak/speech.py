@@ -3,6 +3,8 @@
 - Only an explicit mute silences: a muted (quiet) session, or Mute all, never speaks and saves nothing,
   and muting a session mid-sentence stops it (Ken 2026-11-25: "if I pause something, that doesn't mean I
   don't want updates, that's what mute all is for").
+- Turned off (quitting the menu-bar app, or `brain-speak off`) nothing speaks: the update playing stops, the ones
+  waiting give up, and afplay never takes over from the app. Opening the app or `brain-speak on` turns it back on.
 - One utterance at a time, and every update waits its turn: behind the one playing, while the user answers
   by voice, or while the app holds for the microphone (and a few seconds after the user stops talking).
 - The tab the user just prompted speaks first: for FLOOR_SECONDS after a prompt, or until that tab answers, other
@@ -63,6 +65,11 @@ def speak(text: str, session_id: str | None = None, *, voice: str | None = None,
     while True:
         with (folder / "playback.lock").open("a+") as lock:
             if not take_turn(lock, deadline, session_id):
+                allowed, reason = state.speech_status(session_id)
+                if not allowed:
+                    if item:
+                        item, stream = finish_stream(item, stream)
+                    return {"status": "suppressed", "reason": reason} | ({"id": item["id"]} if item else {})
                 if item:
                     history.save(history.read(item["id"]) | {"skipped": "waited"})
                 else:
@@ -78,7 +85,8 @@ def speak(text: str, session_id: str | None = None, *, voice: str | None = None,
             result = hand_to_app(item, limit, deadline) if state.app_alive() else None
             if result is None:
                 item, stream = finish_stream(item, stream)  # afplay needs the whole WAV
-                result = play_with_afplay(item, limit)
+                allowed, reason = state.speech_status(session_id)  # turned off or muted while it was made or waiting
+                result = play_with_afplay(item, limit) if allowed else {"status": "suppressed", "reason": reason}
             if result.get("status") != "yielded":
                 item, stream = finish_stream(item, stream)
                 return result | {"id": item["id"], "backend": item["backend"]}
@@ -86,8 +94,11 @@ def speak(text: str, session_id: str | None = None, *, voice: str | None = None,
 
 
 def take_turn(lock, deadline: float, session_id: str | None) -> bool:
-    """Take the speaker once it is free and the user is not waiting on another tab's answer, until `deadline`."""
+    """Take the speaker once it is free and the user is not waiting on another tab's answer, until `deadline`. False at
+    the deadline, or at once when Brain Speak is turned off or the tab muted while it waits."""
     while True:
+        if not state.speech_status(session_id)[0]:
+            return False
         if not state.must_wait_for_floor(session_id):
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -209,6 +220,9 @@ def hand_to_app(item: dict, limit: float, deadline: float) -> dict | None:
         if request.exists():
             # The app leaves a request waiting while another update plays, the user answers by voice or holds for
             # the microphone; it only stops taking requests when it quits.
+            allowed, reason = state.speech_status(item.get("session_id"))
+            if not allowed and withdraw(request):
+                return {"status": "suppressed", "reason": reason, "player": "app"}  # turned off (the app quit) or muted
             if not state.app_alive():
                 if withdraw(request):
                     return None  # the app quit; afplay plays it instead

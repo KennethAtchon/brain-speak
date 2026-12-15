@@ -147,7 +147,7 @@ func settingsMenu(store: Store, player: Player) -> [MenuItem] {
         MenuItem(title: "Reply by voice", shortcut: "v") { store.replyByVoice() },
         MenuItem(title: "Open data folder", separatorBefore: true) { store.openDataFolder() },
         MenuItem(title: "Forget closed sessions") { store.forgetClosed() },
-        MenuItem(title: "Quit Brain Speak") { NSApp.terminate(nil) },
+        MenuItem(title: "Quit Brain Speak", detail: "speech off") { NSApp.terminate(nil) },
     ]
 }
 
@@ -253,6 +253,7 @@ struct Footer: View {
             }
             .buttonStyle(.plain)
             Button("Quit") { NSApp.terminate(nil) }
+                .help("Quit and turn speech off until Brain Speak is opened again")
                 .buttonStyle(.plain)
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.secondary)

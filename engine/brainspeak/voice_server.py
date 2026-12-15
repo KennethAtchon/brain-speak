@@ -2,7 +2,9 @@
 
 Runs in the Python that has mlx-audio (tts.mlx_python()). The engine starts one per voice engine (<engine>.sock) on first
 use, and it exits after IDLE_SECONDS without a request, so loading the model (Kokoro about two seconds, Qwen about three)
-is paid once instead of on every update. One JSON request line per connection:
+is paid once instead of on every update. When Brain Speak is turned off (off.json beside the socket: the app quit) it exits
+within OFF_CHECK_SECONDS of its last request, so no Brain Speak process, nor Qwen's memory, outlives it. One JSON request
+line per connection:
   {"text", "voice", "lang_code", "output": "/path/out.wav", "instruct"?: "...", "stream"?: "/path/out.pcm"}, or {"ping": true}
 Without "stream" the reply is one line, {"ok": true} | {"error": "..."}. With it the audio is also appended to the .pcm
 file (float32 mono samples) as it is made, so the app can start playing at once: a first line,
@@ -16,9 +18,11 @@ import json
 import os
 import socket
 import sys
+import time
 from pathlib import Path
 
 IDLE_SECONDS = 30 * 60
+OFF_CHECK_SECONDS = 30
 STREAM_SECONDS = 0.4  # Qwen hands over audio this often while streaming (5 of its 12.5 Hz codec frames)
 
 
@@ -38,17 +42,22 @@ def serve(socket_path: Path, engine: str, model_id: str) -> int:
     server.bind(str(socket_path))
     os.chmod(socket_path, 0o600)
     server.listen(8)
-    server.settimeout(IDLE_SECONDS)
+    server.settimeout(OFF_CHECK_SECONDS)
     print(f"{engine} server ready: {model_id}", flush=True)
+    last_request = time.monotonic()
     try:
         while True:
             try:
                 connection, _ = server.accept()
             except socket.timeout:
-                return 0
+                if (socket_path.parent / "off.json").exists() or time.monotonic() - last_request >= IDLE_SECONDS:
+                    return 0
+                continue
             with connection:
                 synthesize(model, engine, connection)
+            last_request = time.monotonic()
     finally:
+        server.close()
         socket_path.unlink(missing_ok=True)
 
 

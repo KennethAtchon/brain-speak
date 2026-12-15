@@ -11,6 +11,11 @@ enum Files {
     static var history: URL { root.appendingPathComponent("recent") }
     static var settings: URL { root.appendingPathComponent("settings.json") }
     static var control: URL { root.appendingPathComponent("control.json") }
+    /// Brain Speak is turned off (engine: state.py). Without the app the engine would play through afplay, so quitting
+    /// writes this and nothing speaks; opening the app removes it.
+    static var off: URL { root.appendingPathComponent("off.json") }
+    static func turnOff() { write(["at": Date().timeIntervalSince1970, "by": "app-quit"], off) }
+    static func turnOn() { try? FileManager.default.removeItem(at: off) }
 
     static func read(_ url: URL) -> [String: Any] {
         guard let data = try? Data(contentsOf: url), let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }

@@ -201,7 +201,11 @@ Codex, OpenCode and Gemini tabs in iTerm2 or Terminal; turn the mic button in th
 **Linux or Windows?** The engine is portable Python; the menu-bar app and the defaults (`say`, `afplay`) are macOS only for now.
 
 **How do I stop it?** Press ⌃⌥. to stop the current update or ⌃⌥P to pause it (a pause holds that one update;
-the next still plays). Say "quiet this session" in the chat, flip the tab's switch in the menu bar, or press Mute all.
+the next still plays). Say "quiet this session" in the chat, flip the tab's switch in the menu bar, or press Mute all
+(it also reaches agents running with no terminal tab of their own, such as a `codex exec` another agent started).
+To turn Brain Speak off, quit the menu-bar app: what is playing stops, updates waiting their turn are dropped, and
+nothing speaks (not even through `afplay`) until you open the app again. Without the app, `bin/brain-speak off` and
+`bin/brain-speak on` do the same.
 
 ## How it works
 
@@ -211,7 +215,7 @@ agent ──speak──▶ brain-speak engine ───────────�
                  │ Kokoro / Qwen / say → <id>.wav   │ pause, seek, speed, waveform
                  │ (Qwen streams → <id>.pcm first)  │ (a stream: AVAudioEngine as it grows)
                  └ requests/<id>.json  ─────────────┘ reports playback.json
-                   (no app running → afplay)
+                   (no app running → afplay; app quit → off.json: silent)
 ```
 
 The engine and the app share one folder, `~/Library/Application Support/Brain Speak/voice`
