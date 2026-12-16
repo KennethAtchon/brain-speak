@@ -13,14 +13,15 @@ SPEAK = {
     "description": ("Say a short spoken update out loud on the user's Mac. Use it for meaningful replies and progress, "
                     "one call per update, in plain spoken sentences (no markdown, code or paths). Returns at once. "
                     "An update that arrives while another is playing, or while one is paused, waits its turn and plays "
-                    "next; only a muted tab is silent, and a duplicate update is spoken once. Never retry."),
+                    "next; a muted tab is silent, a subagent or a run another agent started is silent unless the user turned "
+                    "its tab's helpers on, and a duplicate update is spoken once. Never retry."),
     "inputSchema": {
         "type": "object",
         "properties": {
             "text": {"type": "string", "description": "What to say, written for the ear."},
             "session_id": {"type": "string", "description": "Your conversation id, if you know it; it keeps per-tab mute."},
             "voice": {"type": "string", "description": "Optional voice of the engine in use: Kokoro (af_heart) or Qwen (ryan). Usually leave it out: each tab has its own."},
-            "subagent": {"type": "string", "description": "Only when you are a subagent: your agent type (such as Explore). Pass your parent's session_id; the update is labelled as yours."},
+            "subagent": {"type": "string", "description": "Only when you are a subagent: your agent type (such as Explore). Pass your parent's session_id; the update is labelled as yours, and is silent unless the user asked to hear subagents."},
         },
         "required": ["text"],
     },

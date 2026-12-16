@@ -1,7 +1,9 @@
 """Shared state: one folder of small JSON files that the engine and the menu-bar app both read and write.
 
 Layout (default ~/Library/Application Support/Brain Speak/voice, override with BRAIN_SPEAK_HOME):
-  sessions/<sha256(id)>.json  one agent session: tab (pid, tty), agent, folder, title, quiet, when last prompted
+  sessions/<sha256(id)>.json  one agent session: tab (pid, tty), agent, folder, title, quiet, when last prompted; for a
+                              run another agent started, that agent's pid and session (parent_pid, parent_session);
+                              subagents_speak when the user turned on speech for the tab's subagents and helper runs
   control.json                the pause of one utterance ({paused, id}), written by the app
   settings.json               engine (kokoro|qwen), voice, qwen_voice, qwen_style, speed, announce, hold_for_mic (the app)
   voices.json                 each engine's voices in the local models and which engines are installed, for the app
@@ -40,6 +42,7 @@ SPEAKER_MARK_SECONDS = 120  # a subagent's mark names the update it precedes, ma
 FLOOR_SECONDS = 45
 # The agent CLI's process name, and the name the menu bar shows. agy is Google's Antigravity CLI, which runs Gemini.
 AGENT_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "opencode.exe": "OpenCode", "agy": "Gemini"}
+AGENT_EXECUTABLES = {"claude", "codex", "opencode", "agy"}  # the CLIs' executables, case and all (agent_above)
 # Agents that run inside an IDE under another process name: the Antigravity IDE runs Gemini (and the hooks and MCP
 # servers it starts) in its language server, one process for every conversation in the app. (path part, name, agent)
 IDE_AGENTS = (("/Antigravity.app/", "language_server", "Gemini"),)
@@ -123,10 +126,37 @@ def agent_process(pid: int | None = None) -> dict:
                 if name not in AGENT_NAMES:
                     # an IDE's switches are its own, not the agent CLI's (a resumed session gets none of them), and the
                     # folder its hooks run in is its config folder, not the conversation's
-                    return {"pid": pid, "tty": tty, "agent": agent, "launch_args": [], "ide": True}
-                return {"pid": pid, "tty": tty, "agent": agent, "launch_args": launch_args(words[index + 1:])}
+                    found = {"pid": pid, "tty": tty, "agent": agent, "launch_args": [], "ide": True}
+                else:
+                    found = {"pid": pid, "tty": tty, "agent": agent, "launch_args": launch_args(words[index + 1:])}
+                # OpenCode's own service is not a helper of the terminal client that may have started it
+                started_by = None if agent == "OpenCode" and "serve" in words else agent_above(int(fields[0]))
+                if started_by:
+                    found["parent_pid"] = started_by
+                return found
         pid = int(fields[0])
     return {}
+
+
+def agent_above(pid: int) -> int | None:
+    """The agent that started this one, if any: the nearest agent CLI above it, as when a Claude session runs a studio
+    script that runs `claude -p` as a reviewer. None for a session the user opened in a terminal tab, the Claude app or
+    an IDE. Matched on the executable's own exact name (Hosts.agentExecutables in the app): the Claude app's executable
+    is "Claude" and the Claude Code it runs is "claude", and a node shim that starts the real codex is "node"."""
+    for _ in range(24):
+        if pid <= 1:
+            return None
+        try:
+            fields = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True, timeout=2).stdout.strip().split(None, 1)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if len(fields) < 2 or not fields[0].isdigit():
+            return None
+        name = Path(fields[1]).name
+        if name in AGENT_EXECUTABLES or any(name == exe and part in fields[1] for part, exe, _ in IDE_AGENTS):
+            return pid
+        pid = int(fields[0])
+    return None
 
 
 def launch_args(words: list[str]) -> list[str]:
@@ -204,6 +234,9 @@ def remember_session(session_id: str, *, cwd: str | None = None, transcript: str
     update: dict = {"session_id": session_id, "seen_at": time.time(), **process}
     if process.get("pid"):
         update["launch_env"] = launch_env()
+        # A run another agent started is that agent's helper, so it follows the session that agent runs (speech_status).
+        parent_pid = process.get("parent_pid")
+        update |= {"parent_pid": parent_pid, "parent_session": session_in(parent_pid, besides=session_id) if parent_pid else None}
     if cwd or ("cwd" not in state and not process.get("ide")):  # a conversation outside a project has no folder
         update["cwd"] = cwd or os.getcwd()
     if transcript:
@@ -229,6 +262,13 @@ def remember_session(session_id: str, *, cwd: str | None = None, transcript: str
 
 def session(session_id: str | None) -> dict:
     return read_state(state_path("sessions", session_id)) if session_id else {}
+
+
+def session_in(pid: int, besides: str | None = None) -> str | None:
+    """The session an agent process is running now: the one it recorded last (a /clear starts a new one in it)."""
+    entries = [read_state(path) for path in (home() / "sessions").glob("*.json")]
+    entries = [entry for entry in entries if entry.get("pid") == pid and entry.get("session_id") not in {None, besides}]
+    return max(entries, key=lambda entry: entry.get("seen_at", 0))["session_id"] if entries else None
 
 
 def update_session(session_id: str, **values) -> None:
@@ -284,13 +324,22 @@ def turn_on() -> None:
     (home() / "off.json").unlink(missing_ok=True)
 
 
-def speech_status(session_id: str | None) -> tuple[bool, str]:
+def speech_status(session_id: str | None, subagent: bool = False) -> tuple[bool, str]:
     """Whether this session may speak now. Asked before an update is made and again while it waits and plays, so turning
-    Brain Speak off or muting the tab also ends what is playing or waiting."""
+    Brain Speak off or muting the tab also ends what is playing or waiting.
+
+    A subagent, and a run another agent started (a headless `claude -p` or `codex exec`, such as a reviewer a studio
+    script runs), is a helper of its parent's tab: muting that tab mutes it, and it stays silent unless the user turned
+    helpers' speech on for the tab (Ken 2026-12-16: "suppress/prevent SUBAGENTS from using brain speak unless the user
+    asked for it, and also make subagents match the main agent"; muted reviewer runs kept talking)."""
     if is_off():
         return False, "brain-speak-off"
-    if session(session_id).get("quiet"):
+    entry = session(session_id)
+    parent = session(entry.get("parent_session"))
+    if entry.get("quiet") or parent.get("quiet"):
         return False, "quiet-session"
+    if (subagent or entry.get("parent_pid")) and not (parent or entry).get("subagents_speak"):
+        return False, "subagent-silent"
     return True, "allowed"
 
 
@@ -331,6 +380,14 @@ def take_speaker(session_id: str | None, text: str) -> str | None:
 
 def set_quiet(session_id: str, quiet: bool) -> None:
     update_session(session_id, quiet=quiet)
+
+
+def set_subagents_speak(session_id: str, on: bool) -> str:
+    """Let a tab's subagents and the runs it starts speak (the user asked to hear them), or silence them again. Given a
+    helper run's own session, it is set on the parent's tab. Returns the tab's session id."""
+    tab = session(session_id).get("parent_session") or session_id
+    update_session(tab, subagents_speak=on)
+    return tab
 
 
 def pid_alive(pid: object) -> bool:

@@ -135,6 +135,9 @@ class SpeechRules(unittest.TestCase):
 
     def test_a_subagent_speaks_in_its_parents_tab_and_its_update_is_labelled(self):
         state.remember_session("tab-s", cwd="/Users/someone/code/azelify", process={})
+        self.assertEqual(speech.speak("Found three callers", "tab-s", subagent="Explore"), {"status": "suppressed", "reason": "subagent-silent"})
+        self.assertEqual(self.spoken, [], "silent until the user asks to hear subagents")
+        state.set_subagents_speak("tab-s", True)
         speech.speak("Found three callers", "tab-s", subagent="  Explore ")
         saved = history.items()[0]
         self.assertEqual((saved["session_id"], saved["subagent"], saved["text"]), ("tab-s", "Explore", "Found three callers"))
@@ -147,6 +150,7 @@ class SpeechRules(unittest.TestCase):
 
     def test_a_hooks_mark_labels_the_subagents_update_once(self):
         state.remember_session("tab-m", cwd="/x/azelify", process={})
+        state.set_subagents_speak("tab-m", True)
         state.mark_speaker("tab-m", "Found  three callers", "Explore")
         speech.speak("Found three callers", "tab-m")
         self.assertEqual(history.items()[0]["subagent"], "Explore")
@@ -162,10 +166,51 @@ class SpeechRules(unittest.TestCase):
         speech.speak("From OpenCode", "tab-m")
         self.assertEqual(history.items()[0]["subagent"], "explore")
 
+    def test_a_run_another_agent_started_follows_its_parents_tab(self):
+        """Ken 2026-12-16: "i muted main agent and subagent is still yapping". Reviewer runs a studio script started as
+        `claude -p` from a muted tab were sessions of their own; they now follow that tab and stay silent unless asked."""
+        tree = {  # pid: (ppid, executable)
+            300: (200, "/Users/k/Library/Application Support/Claude/claude-code/claude.app/Contents/MacOS/claude"),
+            200: (150, "/bin/zsh"), 150: (100, "/opt/homebrew/bin/bun"),
+            100: (90, "/Users/k/Library/Application Support/Claude/claude-code/claude.app/Contents/MacOS/claude"),
+            90: (80, "/Applications/Claude.app/Contents/Helpers/disclaimer"), 80: (1, "/Applications/Claude.app/Contents/MacOS/Claude"),
+            60: (50, "/opt/homebrew/bin/codex"), 50: (40, "/opt/homebrew/bin/node"), 40: (1, "/bin/zsh"),
+        }
+        def ps(command, **_):
+            ppid, exe = tree.get(int(command[-1]), (0, ""))
+            return mock.Mock(stdout=f"{ppid} {exe}\n" if exe else "")
+        with mock.patch.object(state.subprocess, "run", side_effect=ps):
+            self.assertEqual(state.agent_above(200), 100, "the Claude session that ran the script")
+            self.assertIsNone(state.agent_above(90), "the Claude app itself is not an agent")
+            self.assertIsNone(state.agent_above(50), "nor is the node shim that starts the real codex")
+        state.write_state(state.home() / "settings.json", {"announce": True})
+        state.remember_session("main", cwd="/x/humanmanual", process={"pid": 100, "tty": "", "agent": "Claude"})
+        state.remember_session("critic", cwd="/tmp/critic", process={"pid": 300, "tty": "", "agent": "Claude", "parent_pid": 100})
+        self.assertEqual(state.session("critic")["parent_session"], "main")
+        self.assertEqual(speech.speak("I'd reject this cut", "critic"), {"status": "suppressed", "reason": "subagent-silent"})
+        with mock.patch.object(sys, "stdout", io.StringIO()):
+            cli.main(["subagents", "on", "--session-id", "critic"])
+        self.assertTrue(state.session("main")["subagents_speak"], "set on the parent's tab")
+        speech.speak("I'd reject this cut", "critic")
+        saved = history.items()[0]
+        self.assertEqual((saved["session_id"], saved["subagent"]), ("main", "Claude"))
+        self.assertEqual(self.spoken[-1], "humanmanual, Claude subagent: I'd reject this cut")
+        self.assertNotIn("last_spoken_at", state.session("main"), "a helper's update is not the tab's answer")
+        state.set_quiet("main", True)
+        self.assertEqual(speech.speak("Another note", "critic"), {"status": "suppressed", "reason": "quiet-session"})
+        self.assertEqual(speech.speak("A note", "main", subagent="Explore"), {"status": "suppressed", "reason": "quiet-session"})
+        state.set_quiet("main", False)
+        self.assertEqual(speech.speak("The main answer", "main")["status"], "completed", "the tab itself speaks as before")
+
     def test_the_say_command_passes_the_subagent_on(self):
         with mock.patch.object(speech, "speak", return_value={"status": "completed"}) as speak, \
                 mock.patch.object(cli, "background", return_value={"status": "started"}) as background, \
                 mock.patch.object(sys, "stdout", io.StringIO()):
+            self.assertEqual(cli.cmd_say(argparse.Namespace(text=["hello"], session_id="tab-c", subagent="Explore", output=None,
+                                                            voice=None, tts="auto", background=True)),
+                             {"status": "suppressed", "reason": "subagent-silent"})
+            background.assert_not_called()
+            cli.main(["subagents", "on", "--session-id", "tab-c"])
             cli.main(["say", "hello", "--session-id", "tab-c", "--subagent", "Explore"])
             self.assertEqual(speak.call_args.kwargs["subagent"], "Explore")
             cli.main(["say", "hello", "--session-id", "tab-c", "--subagent", "Explore", "--background"])

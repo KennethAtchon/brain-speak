@@ -5,6 +5,7 @@
   brain-speak notify < hook-payload.json                               (Claude Code Notification hook)
   brain-speak mark-speaker --session-id ID --subagent NAME --text "…"  (a tool hook: this subagent is about to say this)
   brain-speak quiet|unquiet --session-id ID
+  brain-speak subagents on|off --session-id ID                         (let the tab's subagents and helper runs speak; off by default)
   brain-speak off|on                                                   (turn all speech off, stopping what plays now; or back on)
   brain-speak voices | status
   brain-speak setup [--kokoro] [--qwen] [--engine kokoro|qwen] [--yes]  (download voices, build the app, connect agents)
@@ -73,10 +74,10 @@ def cmd_say(args: argparse.Namespace) -> dict:
     if args.output:
         return {"status": "completed", "backend": speech.render(text, Path(args.output), voice=args.voice, backend=args.tts), "output": args.output}
     session_id = resolve_session(args.session_id)
-    allowed, reason = state.speech_status(session_id)
+    kind, subagent = getattr(args, "kind", None), speech.subagent_label(getattr(args, "subagent", None))
+    allowed, reason = state.speech_status(session_id, subagent=bool(subagent))
     if not allowed:
         return {"status": "suppressed", "reason": reason}
-    kind, subagent = getattr(args, "kind", None), speech.subagent_label(getattr(args, "subagent", None))
     if args.background:
         forward = ["say", text, "--tts", args.tts] + (["--session-id", session_id] if session_id else []) + (["--voice", args.voice] if args.voice else [])
         return background(forward + (["--kind", kind] if kind else []) + (["--subagent", subagent] if subagent else []))
@@ -203,6 +204,9 @@ def main(argv: list[str] | None = None) -> int:
     register.add_argument("--remind", action="store_true", help="also return context telling the model to use the speak tool")
     for name in ("quiet", "unquiet"):
         sub.add_parser(name).add_argument("--session-id", required=True)
+    helpers = sub.add_parser("subagents", help="let a tab's subagents and the runs it starts speak (the user asked to hear them), or silence them; off by default")
+    helpers.add_argument("switch", choices=("on", "off"))
+    helpers.add_argument("--session-id", required=True, help="the tab's session (a helper run's own id names its parent's tab)")
     sub.add_parser("off", help="turn Brain Speak off: nothing speaks, and what is playing or waiting stops (as quitting the app does)")
     sub.add_parser("on", help="turn Brain Speak back on (as opening the app does)")
     sub.add_parser("notify", help="hook: speak a Claude Code Notification (approval or input needed) from a JSON payload on stdin")
@@ -226,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command in {"quiet", "unquiet"}:
         state.set_quiet(args.session_id, args.command == "quiet")
         result = {"session_id": args.session_id, "quiet": args.command == "quiet"}
+    elif args.command == "subagents":
+        tab = state.set_subagents_speak(args.session_id, args.switch == "on")
+        result = {"session_id": tab, "subagents_speak": args.switch == "on"}
     elif args.command in {"off", "on"}:
         state.turn_off("cli") if args.command == "off" else state.turn_on()
         result = {"on": args.command == "on"}

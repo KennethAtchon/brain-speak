@@ -3,6 +3,8 @@
 - Only an explicit mute silences: a muted (quiet) session, or Mute all, never speaks and saves nothing,
   and muting a session mid-sentence stops it (Ken 2026-11-25: "if I pause something, that doesn't mean I
   don't want updates, that's what mute all is for").
+- A subagent, or a run another agent started (a reviewer a script runs as `claude -p`), speaks only when the user turned
+  helpers' speech on for its parent's tab, and never while that tab is muted; it speaks in that tab, labelled.
 - Turned off (quitting the menu-bar app, or `brain-speak off`) nothing speaks: the update playing stops, the ones
   waiting give up, and afplay never takes over from the app. Opening the app or `brain-speak on` turns it back on.
 - One utterance at a time, and every update waits its turn: behind the one playing, while the user answers
@@ -52,9 +54,14 @@ def speak(text: str, session_id: str | None = None, *, voice: str | None = None,
     subagent = subagent_label(subagent or state.take_speaker(session_id, text))
     if not text:
         return {"status": "failed", "reason": "empty-text"}
-    allowed, reason = state.speech_status(session_id)
+    entry = state.session(session_id)
+    if entry.get("parent_pid") and not subagent:
+        subagent = subagent_label(entry.get("agent") or "helper")  # a run another agent started is that agent's helper
+    allowed, reason = state.speech_status(session_id, subagent=bool(subagent))
     if not allowed:
         return {"status": "suppressed", "reason": reason}
+    # A helper run speaks in its parent's tab, as a subagent does: that tab's voice, label and mute.
+    session_id = entry.get("parent_session") or session_id
     if not kind and state.session(session_id).get("conversation_until", 0) > time.time():
         kind = "answer"
     if kind != "approval" and repeated(text, session_id):
@@ -79,7 +86,7 @@ def speak(text: str, session_id: str | None = None, *, voice: str | None = None,
             if item is None:
                 item, stream = record(text, session_id, voice=voice, backend=backend, kind=kind, stream=state.app_alive(),
                                       subagent=subagent)
-            if session_id:
+            if session_id and not subagent:  # a helper speaking is not the tab's answer, so the tab keeps the floor
                 state.update_session(session_id, last_spoken_at=time.time())
             limit = time_limit(text, item["duration"])
             result = hand_to_app(item, limit, deadline) if state.app_alive() else None

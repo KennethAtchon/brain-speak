@@ -195,7 +195,10 @@ forward for you to paste. A closed one resumes in a terminal tab without the app
 them with OpenCode's own icon, the arrow brings OpenCode forward on that session's project (OpenCode's links open a
 project, not one session), and voice replies go to the session through the local OpenCode service.
 
-**Subagents?** A subagent that speaks is heard in its parent's tab, as the parent's session, and its update is
+**Subagents?** Silent unless you ask to hear them. A subagent, and a run another agent starts (a headless `claude -p`
+or `codex exec`, such as a reviewer a script runs), follows its parent tab's mute and only speaks once you turn its tab's
+helpers on: `brain-speak subagents on --session-id <the tab's session>` (`off` silences them again; a `/clear` starts
+silent). Then it is heard in its parent's tab, as the parent's session, and its update is
 labelled with it ("Explore subagent"), with no voice reply offered. Claude Code's hooks see a subagent's tool calls
 (`agent_type`); a hook that sees one call `speak` runs `brain-speak mark-speaker --session-id <parent> --subagent
 <type> --text <its text>` first, or the caller passes `subagent` to `speak` / `brain-speak say --subagent`. In

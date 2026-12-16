@@ -17,7 +17,7 @@ Menu-bar app (replay, skipped updates, pause, per-tab mute and voice, resume, vo
 
 ## Use
 
-- MCP tool `speak` {text, session_id?, voice?}: returns at once; `suppressed` (quiet: the tab is muted / duplicate / busy: it waited 20 minutes and was saved for the user) is by design, never retry; `paused`: the user paused this update, and the next one still plays.
+- MCP tool `speak` {text, session_id?, voice?}: returns at once; `suppressed` (quiet: the tab is muted / subagent-silent: you are a subagent or a run another agent started, and the user has not asked to hear those (`brain-speak subagents on --session-id <tab>`) / duplicate / busy: it waited 20 minutes and was saved for the user) is by design, never retry; `paused`: the user paused this update, and the next one still plays.
 - CLI: `bin/brain-speak say "text" [--session-id ID] [--background]`, `bin/brain-speak status`, `bin/brain-speak voices`,
   `bin/brain-speak off|on` (off: nothing speaks; quitting the menu-bar app does the same, opening it turns speech back on).
 - Write for the ear: short plain sentences, no markdown or code.
