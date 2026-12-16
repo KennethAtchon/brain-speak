@@ -120,9 +120,11 @@ def agent_process(pid: int | None = None) -> dict:
             agent = AGENT_NAMES.get(name) or next((agent for part, exe, agent in IDE_AGENTS if name == exe and part in word), None)
             if agent:
                 tty = "" if fields[1] == "??" else fields[1]
-                # an IDE's switches are its own, not the agent CLI's: a resumed session gets none of them
-                return {"pid": pid, "tty": tty, "agent": agent,
-                        "launch_args": launch_args(words[index + 1:]) if name in AGENT_NAMES else []}
+                if name not in AGENT_NAMES:
+                    # an IDE's switches are its own, not the agent CLI's (a resumed session gets none of them), and the
+                    # folder its hooks run in is its config folder, not the conversation's
+                    return {"pid": pid, "tty": tty, "agent": agent, "launch_args": [], "ide": True}
+                return {"pid": pid, "tty": tty, "agent": agent, "launch_args": launch_args(words[index + 1:])}
         pid = int(fields[0])
     return {}
 
@@ -202,7 +204,7 @@ def remember_session(session_id: str, *, cwd: str | None = None, transcript: str
     update: dict = {"session_id": session_id, "seen_at": time.time(), **process}
     if process.get("pid"):
         update["launch_env"] = launch_env()
-    if cwd or "cwd" not in state:
+    if cwd or ("cwd" not in state and not process.get("ide")):  # a conversation outside a project has no folder
         update["cwd"] = cwd or os.getcwd()
     if transcript:
         update["transcript"] = transcript

@@ -230,7 +230,10 @@ class SpeechRules(unittest.TestCase):
         in its language server and names no folder in its hooks; Codex in the ChatGPT app runs every thread in one process."""
         ide = "/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --override_ide_name antigravity"
         with mock.patch.object(state.subprocess, "run", return_value=mock.Mock(stdout=f"17585 ?? {ide}\n")):
-            self.assertEqual(REAL_AGENT_PROCESS(4242), {"pid": 4242, "tty": "", "agent": "Gemini", "launch_args": []})
+            ide_process = REAL_AGENT_PROCESS(4242)
+        self.assertEqual(ide_process, {"pid": 4242, "tty": "", "agent": "Gemini", "launch_args": [], "ide": True})
+        state.remember_session("conv-outside-a-project", process=ide_process)
+        self.assertNotIn("cwd", state.session("conv-outside-a-project"), "not the IDE's config folder its hooks run in")
         index = Path(self.home.name) / "ide.db"
         with __import__("sqlite3").connect(index) as db:
             db.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT)")

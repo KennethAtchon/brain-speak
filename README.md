@@ -251,7 +251,8 @@ client started on it (`--session`), else the newest one in its folder, while it 
 started (`BrainSpeak --list-tabs` prints what the app sees). Gemini tabs are told apart by their Antigravity
 conversation id, and their hooks record Working and Idle, which the menu bar shows and voice replies check. The
 Antigravity IDE's hooks name no folder, so its title and workspace come from the IDE's own index
-(`~/.gemini/antigravity/conversation_summaries.db`), as agy's come from `~/.gemini/antigravity-cli/`.
+(`~/.gemini/antigravity/conversation_summaries.db`), as agy's come from `~/.gemini/antigravity-cli/`; one outside
+a project has no folder (the hooks run in Antigravity's config folder, which is not the conversation's).
 
 ## Develop
 
