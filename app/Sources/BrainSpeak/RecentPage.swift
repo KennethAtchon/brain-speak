@@ -133,7 +133,8 @@ struct UpdateRow: View {
             Button("Show Audio in Finder") { store.showInFinder(item) }
             if item.unheard { Button("Mark as Heard") { store.markHeard([item]) } }
             if Conversation.canReply(item) { Button("Reply by Voice") { store.conversation.reply(to: item) } }
-            if !item.tty.isEmpty { Button("Show Tab in Terminal") { store.goToTab(item.tty) } }
+            if let tab = store.openTab(item), tab.session.host != nil { Button(store.showLabel(tab.session, menu: true)) { store.show(tab.session) } }
+            else if !item.tty.isEmpty { Button("Show Tab in Terminal") { store.goToTab(item.tty) } }
             else if item.agent == "OpenCode", OpenCodeApp.installed { Button("Show in OpenCode") { store.show(agent: item.agent, tty: "", cwd: item.cwd) } }
         }
     }

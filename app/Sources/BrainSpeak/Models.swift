@@ -63,10 +63,12 @@ struct Utterance: Identifiable, Equatable {
     }
 }
 
-/// One agent session (a terminal tab), from sessions/<sha256(id)>.json and Claude's live registry.
+/// One agent session (a terminal tab, or a session open in an app), from sessions/<sha256(id)>.json and Claude's live registry.
 struct Session: Identifiable {
     let file: URL
     var state: [String: Any]
+    /// The app it is open in when that is not an iTerm2 or Terminal tab (the Claude app, an IDE), found by the scan.
+    var host: HostApp? = nil
     var id: String { state["session_id"] as? String ?? "" }
     var pid: Int32 { Int32(state["pid"] as? Int ?? 0) }
     var tty: String { state["tty"] as? String ?? "" }
@@ -89,7 +91,7 @@ struct Session: Identifiable {
     }
 }
 
-/// A row in the Agents list: one terminal tab, which may have had several session ids (each /clear starts one).
+/// A row in the Agents list: one terminal tab or app session, which may have had several session ids (each /clear starts one).
 struct Tab: Identifiable {
     let id: String
     let session: Session

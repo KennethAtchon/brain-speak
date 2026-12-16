@@ -85,8 +85,9 @@ extension Store {
         return tab.session.busy ? .working : .idle
     }
 
-    /// "Tab 3" for an iTerm or Terminal tab, "App" for a session in the OpenCode app.
+    /// "Tab 3" for an iTerm or Terminal tab, the app's name for a session open in an app ("Cursor"), "App" for the OpenCode app.
     func tabLabel(_ tab: Tab) -> String {
+        if let host = tab.session.host { return host.name }
         if tab.session.tty.isEmpty { return tab.session.agent == "OpenCode" ? "App" : "" }
         guard let name = terminalTabName(tab.session.tty), let number = name.split(separator: " ").last else { return "" }
         return "Tab \(number)"
@@ -515,8 +516,8 @@ struct SwitchboardRow: View {
                 WaveformView(bars: Array(player.bars.suffix(14)), progress: 1).frame(width: 34, height: 14)
             }
             if hover || state == .needsInput {
-                IconButton(symbol: "arrow.up.right", help: "Show this tab") { store.show(agent: tab.session.agent, tty: tab.session.tty, cwd: tab.session.cwd) }
-                    .disabled(!store.canShow(agent: tab.session.agent, tty: tab.session.tty))
+                IconButton(symbol: "arrow.up.right", help: store.showLabel(tab.session)) { store.show(tab.session) }
+                    .disabled(!store.canShow(tab.session))
             }
             SpeakerToggle(store: store, tab: tab)
         }
@@ -818,8 +819,8 @@ struct TimelineRow: View {
                     if Conversation.canReply(item) {
                         SmallButton(symbol: "mic", title: "Reply") { store.conversation.reply(to: item) }
                     }
-                    if !item.tty.isEmpty || item.agent == "OpenCode" {
-                        SmallButton(symbol: "arrow.up.right", title: nil) { store.show(agent: item.agent, tty: item.tty, cwd: item.cwd) }
+                    if store.canShow(item) {
+                        SmallButton(symbol: "arrow.up.right", title: nil) { store.show(item) }
                     }
                 }
                 .padding(.top, 2)

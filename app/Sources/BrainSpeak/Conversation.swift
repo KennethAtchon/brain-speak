@@ -44,8 +44,11 @@ final class Conversation: ObservableObject {
 
     /// A live update finished playing to the end. Nothing is heard while another app records (dictation into
     /// OpenWhispr, a call) or plays sound (a video): the microphone would take those words for a reply.
+    /// A session open in an app (the Claude app, an IDE) cannot be typed into from outside, so its updates do not open
+    /// the mic by themselves; ⌃⌥V still takes a reply, copied for pasting there.
     func updateFinished(_ item: Utterance) {
-        guard enabled, !busy, Self.canReply(item), !AudioApps.recording(), AudioApps.playing() == nil else { return }
+        guard enabled, !busy, Self.canReply(item), !AudioApps.recording(), AudioApps.playing() == nil,
+              Hosts.app(sessionId: item.sessionId, agent: item.agent) == nil else { return }
         start(item, window: Self.startWindow)
     }
 
@@ -134,6 +137,10 @@ final class Conversation: ObservableObject {
         case .waitingForApproval:
             copy(reply)
             show(.failed("Not sent: \(folder) is showing an approval prompt. Your reply is copied.", openWhispr: false))
+        case .inApp(let host):
+            copy(reply)
+            host.activate()
+            show(.failed("\(folder) is open in \(host.name), which takes no typed replies from outside. Your reply is copied: paste it there.", openWhispr: false))
         case .tabClosed:
             copy(reply)
             show(.failed("Not sent: that tab is closed. Your reply is copied.", openWhispr: false))

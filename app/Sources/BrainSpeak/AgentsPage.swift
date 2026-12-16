@@ -47,7 +47,8 @@ struct AgentRow: View {
     var detail: String {
         let spoke = tab.session.spokeAt > 0 ? "spoke \(ago(tab.session.spokeAt, now: store.now))" : "has not spoken"
         let voice = tab.session.voice(store.engine).map { "voice \(store.label($0))" } ?? ""
-        return [tab.session.path, spoke, voice].filter { !$0.isEmpty }.joined(separator: " · ")
+        let place = tab.session.host.map { "in \($0.name)" } ?? ""  // first, so a long path never hides where the tab is
+        return [place, tab.session.path, spoke, voice].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     var body: some View {
@@ -67,10 +68,8 @@ struct AgentRow: View {
             Spacer(minLength: 6)
             if !unheard.isEmpty { SkippedChip(count: unheard.count) { store.playUnheard(unheard) }.padding(.trailing, 6) }
             Chip(label: chip.0, style: chip.1)
-            IconButton(symbol: "arrow.up.right", help: tab.session.tty.isEmpty && tab.session.agent == "OpenCode" ? "Show this project in OpenCode" : "Show this tab in the terminal") {
-                store.show(agent: tab.session.agent, tty: tab.session.tty, cwd: tab.session.cwd)
-            }
-                .disabled(!store.canShow(agent: tab.session.agent, tty: tab.session.tty))
+            IconButton(symbol: "arrow.up.right", help: store.showLabel(tab.session)) { store.show(tab.session) }
+                .disabled(!store.canShow(tab.session))
                 .padding(.leading, 8)
             Switch(on: !muted) { on in store.setQuiet(tab, !on) }
                 .padding(.leading, 10)
@@ -99,11 +98,7 @@ struct TabVoiceMenu: View {
             }
         }
         Divider()
-        if tab.session.tty.isEmpty && tab.session.agent == "OpenCode" {
-            Button("Show in OpenCode") { store.show(agent: tab.session.agent, tty: "", cwd: tab.session.cwd) }
-        } else {
-            Button("Show in Terminal") { store.goToTab(tab.session.tty) }
-        }
+        Button(store.showLabel(tab.session, menu: true)) { store.show(tab.session) }.disabled(!store.canShow(tab.session))
     }
 }
 

@@ -249,9 +249,28 @@ final class Store: ObservableObject {
     func resume(_ session: Session) { Terminal.resume(session) }
     func goToTab(_ tty: String) { Terminal.show(tty: tty) }
 
-    /// Bring a tab forward: its terminal tab, or for a session OpenCode's service runs (no terminal of its own), the
-    /// OpenCode client in a terminal tab on its folder, else the OpenCode app on its project.
-    func show(agent: String, tty: String, cwd: String) {
+    func show(_ session: Session) { show(agent: session.agent, tty: session.tty, cwd: session.cwd, host: session.host) }
+    func canShow(_ session: Session) -> Bool { canShow(agent: session.agent, tty: session.tty, host: session.host) }
+    /// The arrow's tooltip and the right-click item: where showing the tab takes the user.
+    func showLabel(_ session: Session, menu: Bool = false) -> String {
+        if let host = session.host { return "Show in \(host.name)" }
+        if session.tty.isEmpty && session.agent == "OpenCode" { return menu ? "Show in OpenCode" : "Show this project in OpenCode" }
+        return menu ? "Show in Terminal" : "Show this tab in the terminal"
+    }
+
+    /// The open tab an update came from.
+    func openTab(_ item: Utterance) -> Tab? { item.sessionId.flatMap { id in tabs.first { $0.memberIds.contains(id) } } }
+    func show(_ item: Utterance) {
+        if let tab = openTab(item) { return show(tab.session) }
+        show(agent: item.agent, tty: item.tty, cwd: item.cwd)
+    }
+    func canShow(_ item: Utterance) -> Bool { openTab(item).map { canShow($0.session) } ?? (!item.tty.isEmpty || item.agent == "OpenCode") }
+
+    /// Bring a tab forward: the app it is open in (the Claude app, an IDE, a terminal app Brain Speak cannot script),
+    /// its iTerm2 or Terminal tab, or for a session OpenCode's service runs (no terminal of its own), the OpenCode client
+    /// in a terminal tab on its folder, else the OpenCode app on its project.
+    func show(agent: String, tty: String, cwd: String, host: HostApp? = nil) {
+        if let host { return host.activate() }
         if tty.isEmpty, agent == "OpenCode" {
             let folder = OpenCodeTerminal.normalized(cwd)
             if let client = OpenCodeTerminal.clients().filter({ $0.directory == folder }).max(by: { $0.started < $1.started }) {
@@ -262,7 +281,7 @@ final class Store: ObservableObject {
         Terminal.show(tty: tty)
     }
 
-    func canShow(agent: String, tty: String) -> Bool { !tty.isEmpty || (agent == "OpenCode" && OpenCodeApp.installed) }
+    func canShow(agent: String, tty: String, host: HostApp? = nil) -> Bool { host != nil || !tty.isEmpty || (agent == "OpenCode" && OpenCodeApp.installed) }
     func openDataFolder() { NSWorkspace.shared.open(Files.root) }
 
     /// "iTerm tab 3" for a tty, asked once per tty off the main thread and cached.

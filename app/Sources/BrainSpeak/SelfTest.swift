@@ -92,7 +92,8 @@ enum SelfTest {
     @MainActor static func listTabs() -> Int32 {
         let (tabs, closed) = SessionScan(titles: ClaudeTitles()).scan()
         for tab in tabs {
-            print("open   \(tab.session.agent)\t\(tab.session.tty.isEmpty ? "-" : tab.session.tty)\t\(tab.session.id)\t\(tab.session.title)\t(\(tab.members.count) session\(tab.members.count == 1 ? "" : "s"))")
+            let place = tab.session.host.map { "\tin \($0.name)" } ?? ""
+            print("open   \(tab.session.agent)\t\(tab.session.tty.isEmpty ? "-" : tab.session.tty)\t\(tab.session.id)\t\(tab.session.title)\t(\(tab.members.count) session\(tab.members.count == 1 ? "" : "s"))\(place)")
         }
         for session in closed { print("closed \(session.agent)\t\(session.tty.isEmpty ? "-" : session.tty)\t\(session.id)\t\(session.title)") }
         return 0

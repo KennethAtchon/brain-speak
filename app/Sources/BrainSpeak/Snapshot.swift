@@ -14,17 +14,18 @@ enum Snapshot {
         store.theme = Theme.id
         let now = Date().timeIntervalSince1970
         let home = NSHomeDirectory()
-        func session(_ id: String, _ agent: String, _ folder: String, _ title: String?, busy: Bool = false, quiet: Bool = false, spoke: Double = 0) -> Session {
-            var state: [String: Any] = ["session_id": id, "agent": agent, "cwd": "\(home)/code/\(folder)", "tty": "ttys00\(id.count)",
+        func session(_ id: String, _ agent: String, _ folder: String, _ title: String?, busy: Bool = false, quiet: Bool = false, spoke: Double = 0,
+                     app: String? = nil) -> Session {
+            var state: [String: Any] = ["session_id": id, "agent": agent, "cwd": "\(home)/code/\(folder)", "tty": app == nil ? "ttys00\(id.count)" : "",
                                         "seen_at": now - Double(id.count) * 60, "quiet": quiet, "status": busy ? "busy" : ""]
             if let title { state["title"] = title }
             if spoke > 0 { state["last_spoken_at"] = now - spoke }
-            return Session(file: URL(fileURLWithPath: "/dev/null"), state: state)
+            return Session(file: URL(fileURLWithPath: "/dev/null"), state: state, host: app.map { HostApp(pid: 0, name: $0, bundleId: "") })
         }
         let sessions = [
-            session("a", "Claude", "marketing-studio", nil, busy: true, spoke: 120),
+            session("a", "Claude", "marketing-studio", nil, busy: true, spoke: 120, app: "Claude"),
             session("bb", "Claude", "azelify", "typography v4", spoke: 12),
-            session("ccc", "Codex", "music-video", nil, spoke: 300),
+            session("ccc", "Codex", "music-video", nil, spoke: 300, app: "ChatGPT"),
             session("dddd", "OpenCode", "ui-experiments", nil, quiet: true, spoke: 900),
             session("eeeee", "Gemini", "azelify", "Video Editor Overhaul", busy: true, spoke: 60),
         ]

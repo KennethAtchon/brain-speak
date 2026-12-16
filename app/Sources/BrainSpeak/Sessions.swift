@@ -39,6 +39,8 @@ enum ClaudeRegistry {
         let sessionId: String
         let status: String
         let tty: String
+        /// The app it runs in when that is not an iTerm2 or Terminal tab: the Claude app, an IDE, another terminal app.
+        let host: HostApp?
         let info: [String: Any]
     }
 
@@ -47,10 +49,16 @@ enum ClaudeRegistry {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "json" }.compactMap { file in
             let info = Files.read(file)
-            // only a Claude a terminal tab is running: not one whose tab was closed, nor a headless one another tool started
-            guard let pid = info["pid"] as? Int, let id = info["sessionId"] as? String, Terminal.inTab(Int32(pid)),
-                  let tty = Terminal.liveTTY(Int32(pid)) else { return nil }
-            return Entry(pid: Int32(pid), sessionId: id, status: info["status"] as? String ?? "", tty: tty, info: info)
+            guard let pid = info["pid"] as? Int, let id = info["sessionId"] as? String, let tty = Terminal.liveTTY(Int32(pid)) else { return nil }
+            let status = info["status"] as? String ?? ""
+            // a Claude a terminal tab is running (an IDE's built-in terminal included), or one open in an app with no
+            // terminal (the Claude app's Code tab, the extension in Cursor or VS Code); not one whose tab was closed, nor
+            // a headless one another agent or tool started
+            if Terminal.inTab(Int32(pid)) {
+                return Entry(pid: Int32(pid), sessionId: id, status: status, tty: tty, host: Hosts.app(above: Int32(pid)), info: info)
+            }
+            guard tty.isEmpty, (info["kind"] as? String ?? "interactive") == "interactive", let host = Hosts.app(above: Int32(pid)) else { return nil }
+            return Entry(pid: Int32(pid), sessionId: id, status: status, tty: "", host: host, info: info)
         }
     }
 
@@ -83,17 +91,25 @@ struct SessionScan {
         var closed: [Session] = []
         var terminals: [String: String] = [:]  // a tab of service sessions → the tty of the OpenCode client showing them
         let clients = known.contains { $0.agent == "OpenCode" && $0.tty.isEmpty } ? OpenCodeTerminal.clients() : []
-        for session in known {
+        for var session in known {
+            let tty = session.agent == "Claude" ? nil : Terminal.liveTTY(session.pid).flatMap { $0 == session.tty ? $0 : nil }
             if session.agent == "OpenCode", session.tty.isEmpty, let client = OpenCodeTerminal.client(for: session, among: clients) {
                 let key = "\(client.pid)|\(client.tty)"
                 if byTab[key] == nil { open.append((key, session)) }
                 byTab[key, default: []].append(session)
                 terminals[key] = client.tty
-            } else if let tty = Terminal.liveTTY(session.pid), tty == session.tty, session.agent != "Claude",
-               tty.isEmpty ? openInOpenCodeApp(session) : Terminal.inTab(session.pid) {
+            } else if let tty, tty.isEmpty ? openInOpenCodeApp(session) : Terminal.inTab(session.pid) {
+                session.host = tty.isEmpty ? nil : Hosts.app(above: session.pid)
                 let key = "\(session.pid)|\(tty)"
                 if byTab[key] == nil { open.append((key, session)) }
                 byTab[key, default: []].append(session)
+            } else if tty == "", Date().timeIntervalSince1970 - session.activeAt < Self.appQuietSeconds, let host = Hosts.app(above: session.pid) {
+                // Codex in the ChatGPT app or an IDE, Gemini in the Antigravity IDE: one app process runs every
+                // conversation, so each session is its own row, open while that app runs and it was recently active
+                session.host = host
+                let key = "\(session.pid)|\(session.id)"
+                open.append((key, session))
+                byTab[key] = [session]
             } else { closed.append(session) }
         }
         let tabs = open.map { key, first in
@@ -110,10 +126,12 @@ struct SessionScan {
     /// A session in the OpenCode desktop app has no terminal, and OpenCode's background service (its process) outlives
     /// every tab, so it counts as open only while the app runs and the session was active in the last few hours.
     private func openInOpenCodeApp(_ session: Session) -> Bool {
-        session.agent == "OpenCode" && OpenCodeApp.running && Date().timeIntervalSince1970 - session.activeAt < Self.openCodeQuietSeconds
+        session.agent == "OpenCode" && OpenCodeApp.running && Date().timeIntervalSince1970 - session.activeAt < Self.appQuietSeconds
     }
 
-    static let openCodeQuietSeconds: Double = 3 * 3600
+    /// How long a session that shares its app's one process (the OpenCode or ChatGPT app, an IDE) counts as open after it
+    /// was last active: that process outlives every conversation in the app.
+    static let appQuietSeconds: Double = 3 * 3600
 
     /// Each live Claude Code process, as its current session merged with what the engine recorded for it.
     private func claudeTabs(_ known: [Session]) -> [(String, Session)] {
@@ -127,7 +145,7 @@ struct SessionScan {
             if saved["quiet"] == nil, let sibling = known.filter({ $0.pid == Int32(pid) && $0.state["quiet"] != nil }).max(by: { $0.activeAt < $1.activeAt }) {
                 state["quiet"] = sibling.quiet  // a /clear keeps the tab's mute
             }
-            return ("\(pid)|\(tty)", Session(file: Files.sessionFile(id), state: state))
+            return ("\(pid)|\(tty)", Session(file: Files.sessionFile(id), state: state, host: entry.host))
         }
     }
 }

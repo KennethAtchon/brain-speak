@@ -24,6 +24,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import unquote
 
 # The app's main thread can stall for seconds (a terminal script), so only a long silence or a dead pid means it is gone;
 # taking over with afplay any sooner plays a second voice over the one the app is still playing.
@@ -39,6 +40,9 @@ SPEAKER_MARK_SECONDS = 120  # a subagent's mark names the update it precedes, ma
 FLOOR_SECONDS = 45
 # The agent CLI's process name, and the name the menu bar shows. agy is Google's Antigravity CLI, which runs Gemini.
 AGENT_NAMES = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "opencode.exe": "OpenCode", "agy": "Gemini"}
+# Agents that run inside an IDE under another process name: the Antigravity IDE runs Gemini (and the hooks and MCP
+# servers it starts) in its language server, one process for every conversation in the app. (path part, name, agent)
+IDE_AGENTS = (("/Antigravity.app/", "language_server", "Gemini"),)
 # Voices handed to tabs in order, so tabs can be told apart by ear: Kokoro's best-graded voices, alternating
 # between female and male and American and British. The user's own voice always comes first.
 VOICE_POOL = ("af_heart", "am_michael", "bf_emma", "am_fenrir", "af_bella", "bm_george", "af_nicole", "am_puck", "af_aoede", "bm_fable")
@@ -51,6 +55,7 @@ SESSION_FLAGS = {"--resume", "--continue", "--print", "--session-id", "--fork-se
                  "--conversation", "--prompt", "--prompt-interactive", "--new-project"}
 TITLE_TAIL_BYTES = 2_000_000  # Claude appends its tab title ("ai-title") to the transcript; read only the tail
 GEMINI_SUMMARIES = Path.home() / ".gemini/antigravity-cli/conversation_summaries.db"  # agy's conversation titles
+GEMINI_IDE_SUMMARIES = Path.home() / ".gemini/antigravity/conversation_summaries.db"  # the Antigravity IDE's
 
 
 def home() -> Path:
@@ -112,9 +117,12 @@ def agent_process(pid: int | None = None) -> dict:
         words = fields[2].split()
         for index, word in enumerate(words[:3]):
             name = Path(word).name.lower()
-            if name in AGENT_NAMES:
-                return {"pid": pid, "tty": "" if fields[1] == "??" else fields[1], "agent": AGENT_NAMES[name],
-                        "launch_args": launch_args(words[index + 1:])}
+            agent = AGENT_NAMES.get(name) or next((agent for part, exe, agent in IDE_AGENTS if name == exe and part in word), None)
+            if agent:
+                tty = "" if fields[1] == "??" else fields[1]
+                # an IDE's switches are its own, not the agent CLI's: a resumed session gets none of them
+                return {"pid": pid, "tty": tty, "agent": agent,
+                        "launch_args": launch_args(words[index + 1:]) if name in AGENT_NAMES else []}
         pid = int(fields[0])
     return {}
 
@@ -151,16 +159,38 @@ def transcript_title(transcript: str | None) -> str | None:
     return None
 
 
+def gemini_conversation(conversation_id: str) -> dict:
+    """What Antigravity's own index knows about a Gemini conversation: its title (named after the first exchange) and its
+    workspace folder, from the CLI's index or the IDE's. The IDE sends its hooks no folder, so this is the only place to
+    learn it. While Antigravity holds an index, read-only can fail to open it or miss rows, so it is also read as the file
+    stands (immutable)."""
+    for path in (GEMINI_SUMMARIES, GEMINI_IDE_SUMMARIES):
+        row = None
+        for mode in ("mode=ro", "immutable=1") if path.exists() else ():
+            try:
+                with sqlite3.connect(f"file:{path}?{mode}", uri=True, timeout=0.5) as db:
+                    db.row_factory = sqlite3.Row
+                    row = db.execute("SELECT * FROM conversation_summaries WHERE conversation_id = ?", (conversation_id,)).fetchone()
+            except sqlite3.Error:
+                continue
+            if row is not None:
+                break
+        if row is None:
+            continue
+        found = {"title": row["title"] or None}
+        try:
+            uris = json.loads(row["workspace_uris"] or "[]") if "workspace_uris" in row.keys() else []
+        except ValueError:
+            uris = []
+        folder = next((unquote(uri[len("file://"):]) for uri in uris if isinstance(uri, str) and uri.startswith("file://")), None)
+        if folder and folder != str(Path.home()):  # a conversation outside a project is filed under the home folder
+            found["cwd"] = folder
+        return found
+    return {}
+
+
 def gemini_title(conversation_id: str) -> str | None:
-    """The title Antigravity gave a Gemini conversation (it names one after the first exchange), from its own index."""
-    if not GEMINI_SUMMARIES.exists():
-        return None
-    try:
-        with sqlite3.connect(f"file:{GEMINI_SUMMARIES}?mode=ro", uri=True, timeout=0.5) as db:
-            row = db.execute("SELECT title FROM conversation_summaries WHERE conversation_id = ?", (conversation_id,)).fetchone()
-    except sqlite3.Error:
-        return None
-    return (row[0] or None) if row else None
+    return gemini_conversation(conversation_id).get("title")
 
 
 def remember_session(session_id: str, *, cwd: str | None = None, transcript: str | None = None,
@@ -182,7 +212,10 @@ def remember_session(session_id: str, *, cwd: str | None = None, transcript: str
     if prompt:
         update["last_prompt"] = " ".join(prompt.split())[:160]
         update["prompted_at"] = time.time()
-    if "quiet" not in state and process.get("pid"):
+    # A /clear keeps the tab's mute: a terminal tab, or a Claude process (one per session, in the Claude app or an IDE
+    # too). Codex in the ChatGPT app, the Antigravity IDE and OpenCode's service run every conversation in one process,
+    # so another conversation there is not this tab's earlier self.
+    if "quiet" not in state and process.get("pid") and (process.get("tty") or process.get("agent") == "Claude"):
         siblings = [read_state(other) for other in path.parent.glob("*.json") if other != path]
         siblings = [s for s in siblings if s.get("pid") == process["pid"] and s.get("tty") == process.get("tty") and "quiet" in s]
         if siblings:

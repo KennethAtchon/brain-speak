@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from brainspeak import cli, history, speech, state, tts  # noqa: E402
 
 DEAD_PID = 999_999
+REAL_AGENT_PROCESS = state.agent_process  # setUp replaces it, so tabs in these tests never find the real agent
 
 
 def fake_synthesize(text, output, voice, backend="auto", **_):
@@ -223,6 +224,28 @@ class SpeechRules(unittest.TestCase):
         unmuted = hook("PreInvocation", invocationNum=0, lastUserInput="Voice on.")
         self.assertFalse(state.session("conv-1")["quiet"])
         self.assertNotIn("do not speak", unmuted["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+    def test_sessions_open_in_an_app_are_named_and_keep_their_own_mute(self):
+        """Ken 2026-12-15: "fix brain speak to work with ides too not just the terminal". The Antigravity IDE runs Gemini
+        in its language server and names no folder in its hooks; Codex in the ChatGPT app runs every thread in one process."""
+        ide = "/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --override_ide_name antigravity"
+        with mock.patch.object(state.subprocess, "run", return_value=mock.Mock(stdout=f"17585 ?? {ide}\n")):
+            self.assertEqual(REAL_AGENT_PROCESS(4242), {"pid": 4242, "tty": "", "agent": "Gemini", "launch_args": []})
+        index = Path(self.home.name) / "ide.db"
+        with __import__("sqlite3").connect(index) as db:
+            db.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT)")
+            db.execute("INSERT INTO conversation_summaries VALUES ('conv-ide', 'Fix the rig', '[\"file:///x/my%20game\"]')")
+        with mock.patch.object(state, "GEMINI_SUMMARIES", Path(self.home.name) / "absent.db"), \
+                mock.patch.object(state, "GEMINI_IDE_SUMMARIES", index):
+            self.assertEqual(state.gemini_conversation("conv-ide"), {"title": "Fix the rig", "cwd": "/x/my game"})
+        state.remember_session("thread-1", process={"pid": 4243, "tty": "", "agent": "Codex"})
+        state.set_quiet("thread-1", True)
+        state.remember_session("thread-2", process={"pid": 4243, "tty": "", "agent": "Codex"})
+        self.assertNotIn("quiet", state.session("thread-2"), "another thread in the app's one process is not a /clear")
+        state.remember_session("claude-1", process={"pid": 4244, "tty": "", "agent": "Claude"})
+        state.set_quiet("claude-1", True)
+        state.remember_session("claude-after-clear", process={"pid": 4244, "tty": "", "agent": "Claude"})
+        self.assertTrue(state.session("claude-after-clear")["quiet"], "a Claude in the Claude app is one process per tab")
 
     def test_open_tabs_get_different_voices_and_a_cleared_tab_keeps_its_own(self):
         settings = {"voice": "af_heart", "voice_per_tab": True}

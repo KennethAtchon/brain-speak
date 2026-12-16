@@ -115,10 +115,12 @@ enum Terminal {
 
     /// The shell command that reopens a closed session where it ran, started the way its tab was (the
     /// engine records the agent's switches and experimental env flags), or nil when its agent cannot resume it.
+    /// A session that ran in an app (the Claude app, an IDE) resumes without its switches: the app started the agent
+    /// with its own wiring (`--input-format stream-json`, `--permission-prompt-tool=stdio`), which a terminal cannot answer.
     static func resumeCommand(_ session: Session) -> String? {
         let id = session.id
         guard id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
-        let flags = (session.state["launch_args"] as? [String] ?? []).map(shellQuoted)
+        let flags = session.tty.isEmpty ? [] : (session.state["launch_args"] as? [String] ?? []).map(shellQuoted)
         let resume: [String]
         switch session.agent {
         case "Claude" where UUID(uuidString: id) != nil: resume = ["claude"] + flags + ["--resume", id]
@@ -156,14 +158,18 @@ enum Terminal {
         """)
     }
 
-    enum Delivery: Equatable { case typed(Typed), waitingForApproval, tabClosed, failed }
+    enum Delivery: Equatable { case typed(Typed), waitingForApproval, tabClosed, inApp(HostApp), failed }
     struct Typed: Equatable { let tty: String; let sessionId: String?; let wasBusy: Bool }
 
     /// Type a voice reply into the tab an update came from, which sends it as the next prompt. Refused while
     /// that tab shows an approval prompt (Claude's registry says "waiting", or the screen ends in one):
-    /// Return there would answer the prompt instead of sending the words.
+    /// Return there would answer the prompt instead of sending the words. A session open in an app (the Claude app, an
+    /// IDE's agent panel or terminal) has no tab to type into from outside: `inApp`.
     static func deliver(_ text: String, to item: Utterance) -> Delivery {
-        guard let target = replyTab(for: item) else { return .tabClosed }
+        guard let target = replyTab(for: item) else {
+            return Hosts.app(sessionId: item.sessionId, agent: item.agent).map(Delivery.inApp) ?? .tabClosed
+        }
+        if let host = target.host { return .inApp(host) }  // an IDE's built-in terminal, or a terminal app with no scripting
         if target.status == "waiting" { return .waitingForApproval }
         guard let screen = screen(tty: target.tty) else { return .failed }
         if showsApproval(screen) { return .waitingForApproval }
@@ -184,16 +190,17 @@ enum Terminal {
     }
 
     /// The live tab an update came from: Claude Code's registry (which also knows about approval prompts),
-    /// or for Codex, OpenCode and Gemini the recorded agent process, still alive on the same terminal.
-    private static func replyTab(for item: Utterance) -> (tty: String, sessionId: String?, status: String)? {
+    /// or for Codex, OpenCode and Gemini the recorded agent process, still alive on the same terminal. `host` is the app
+    /// its terminal belongs to when that is not iTerm2 or Terminal (an IDE's built-in terminal), which cannot be typed into.
+    private static func replyTab(for item: Utterance) -> (tty: String, sessionId: String?, status: String, host: HostApp?)? {
         if item.agent == "Claude" {
             guard let entry = ClaudeRegistry.tab(sessionId: item.sessionId, tty: item.tty), isTTYName(entry.tty) else { return nil }
-            return (entry.tty, entry.sessionId, entry.status)
+            return (entry.tty, entry.sessionId, entry.status, entry.host)
         }
         guard let id = item.sessionId, isTTYName(item.tty) else { return nil }
         let saved = Files.read(Files.sessionFile(id))
         let pid = Int32(saved["pid"] as? Int ?? 0)
-        return liveTTY(pid) == item.tty ? (item.tty, id, saved["status"] as? String ?? "") : nil
+        return liveTTY(pid) == item.tty ? (item.tty, id, saved["status"] as? String ?? "", Hosts.app(above: pid)) : nil
     }
 
     /// Whether a tab's agent is working ("busy"): Claude Code's registry, else the status the agent's hooks

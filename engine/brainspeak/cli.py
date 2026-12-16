@@ -119,8 +119,9 @@ def cmd_register(args: argparse.Namespace) -> dict:
         return {}
     prompt = hook["prompt"]
     was_quiet = bool(state.session(session_id).get("quiet"))
-    state.remember_session(session_id, cwd=hook["cwd"], transcript=hook["transcript"], prompt=prompt,
-                           title=state.gemini_title(session_id) if hook["gemini"] else hook["title"])
+    known = state.gemini_conversation(session_id) if hook["gemini"] else {}  # the Antigravity IDE's hooks name no folder
+    state.remember_session(session_id, cwd=hook["cwd"] or known.get("cwd"), transcript=hook["transcript"], prompt=prompt,
+                           title=known.get("title") if hook["gemini"] else hook["title"])
     if hook["gemini"] and hook["event"] in GEMINI_STATUS:
         state.update_session(session_id, status=GEMINI_STATUS[hook["event"]])
     spoken = str(prompt or "").strip().lower().rstrip(".!")

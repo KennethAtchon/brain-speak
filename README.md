@@ -184,6 +184,13 @@ the footer and a tab's own voice by right-clicking it. Playback speed 0.8× to 2
 **Kokoro or Qwen?** Kokoro is instant and light. Qwen sounds more like a person and follows tone, and needs a
 recent Apple Silicon Mac with memory to spare (8-9 GB while it speaks; its server quits after 30 idle minutes).
 
+**In an IDE or a desktop app?** Yes: Claude Code in the Claude app or in Cursor or VS Code (the extension or the built-in
+terminal), Codex in the ChatGPT app or an IDE, and Gemini in the Antigravity IDE speak like a terminal tab and are listed
+as open tabs, marked with the app ("in Cursor"), with their own mute and voice. The arrow brings that app forward (an app's
+windows cannot be picked out from outside, so it shows the app, not the one session). Nothing can type into those apps from
+outside, so after their updates Brain Speak does not listen for a reply; ⌃⌥V still takes one, copies it and brings the app
+forward for you to paste. A closed one resumes in a terminal tab without the app's own switches.
+
 **OpenCode in its desktop app?** Its sessions are tabs inside the OpenCode window, not terminal tabs. Brain Speak shows
 them with OpenCode's own icon, the arrow brings OpenCode forward on that session's project (OpenCode's links open a
 project, not one session), and voice replies go to the session through the local OpenCode service.
@@ -196,7 +203,8 @@ OpenCode a subagent runs in a child session, named from that session's agent.
 
 **Can I answer by voice?** Yes, with OpenWhispr installed and its local model selected (it runs the
 transcription server Brain Speak uses). macOS asks once for microphone access. Replies go to Claude Code,
-Codex, OpenCode and Gemini tabs in iTerm2 or Terminal; turn the mic button in the popover off to stop listening after updates.
+Codex, OpenCode and Gemini tabs in iTerm2 or Terminal (a session open in an IDE or desktop app gets the reply copied
+for pasting); turn the mic button in the popover off to stop listening after updates.
 
 **Linux or Windows?** The engine is portable Python; the menu-bar app and the defaults (`say`, `afplay`) are macOS only for now.
 
@@ -228,13 +236,22 @@ whether it or `afplay` plays.
 Open tabs come from Claude Code's live session registry (`~/.claude/sessions`) and from each agent process
 still alive on its terminal; a `/clear` keeps the tab's mute. A process counts as a tab only while a terminal tab runs
 it: one left behind by a closed tab (adopted by launchd), or one another tool runs in a pseudo-terminal of its own (agy
-starting `claude -p`), is not a tab, so closing a terminal moves its session to Recently closed at once. A session in
+starting `claude -p`), is not a tab, so closing a terminal moves its session to Recently closed at once. A process with
+no terminal counts as a tab open in an app when a regular app (one with a Dock icon) sits above it and no other agent
+process sits in between: the Claude app, Cursor, the ChatGPT app, Antigravity, but not a `claude -p` or `codex exec`
+another agent started. A Claude process there is one session, open while it lives (its registry entry is
+`kind: interactive`); Codex's app server and Antigravity's language server run every conversation of the app in one
+process, so each of those counts while it was active in the last three hours, and a new conversation there does not take
+another one's mute. A Claude tab in an IDE's built-in terminal, or in a terminal app other than iTerm2 and Terminal, is
+marked with that app too, since only those two can be scripted by tty. A session in
 the OpenCode app (no terminal) counts while the app runs and the session was active in the last three hours. Since
 OpenCode 2, `opencode` in a terminal is a client of its background service (`opencode serve --service`), which runs the
 agents and their MCP servers, so a session records the service, not a terminal: it shows in the tab of the OpenCode
 client started on it (`--session`), else the newest one in its folder, while it has been active since that client
 started (`BrainSpeak --list-tabs` prints what the app sees). Gemini tabs are told apart by their Antigravity
-conversation id, and their hooks record Working and Idle, which the menu bar shows and voice replies check.
+conversation id, and their hooks record Working and Idle, which the menu bar shows and voice replies check. The
+Antigravity IDE's hooks name no folder, so its title and workspace come from the IDE's own index
+(`~/.gemini/antigravity/conversation_summaries.db`), as agy's come from `~/.gemini/antigravity-cli/`.
 
 ## Develop
 
