@@ -26,5 +26,6 @@ Menu-bar app (replay, skipped updates, pause, per-tab mute and voice, resume, vo
 
 - Engine: `engine/brainspeak/` (Python 3 stdlib only). Tests: `python3 -m unittest discover -s engine/tests`.
 - App: `app/` (SwiftUI, macOS 14+). `cd app && swift build -c release`; `.build/release/BrainSpeak --snapshot out.png`
-  renders the popover with sample data. The design reference is `docs/design/mock.png`.
+  renders the popover with sample data (add `live` for the sessions open now, `deck|mixer|spotlight` for a layout);
+  `--list-tabs` prints the tabs with the helpers folded into each. The design reference is `docs/design/mock.png`.
 - Shared state: `~/Library/Application Support/Brain Speak/voice` (see README, "How it works").

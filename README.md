@@ -199,7 +199,11 @@ project, not one session), and voice replies go to the session through the local
 or `codex exec`, such as a reviewer a script runs), follows its parent tab's mute and only speaks once you turn its tab's
 helpers on: `brain-speak subagents on --session-id <the tab's session>` (`off` silences them again; a `/clear` starts
 silent). Then it is heard in its parent's tab, as the parent's session, and its update is
-labelled with it ("Explore subagent"), with no voice reply offered. Claude Code's hooks see a subagent's tool calls
+labelled with it ("Explore subagent"), with no voice reply offered. It is never an agent of its own in the menu bar, in any
+layout: no row, tile, chip, voice or mute switch. Its tab reads Working while it works, with "3 subagents" in the tab's
+second line (Classic, Command Deck) or tooltip (Studio Mixer, Spotlight), and muting the tab mutes it. Gemini, Codex and
+OpenCode run a subagent as a conversation of its own, so Brain Speak reads who spawned it from their own records
+(Antigravity's index, Codex's `state_*.sqlite`, OpenCode's `opencode.db`). Claude Code's hooks see a subagent's tool calls
 (`agent_type`); a hook that sees one call `speak` runs `brain-speak mark-speaker --session-id <parent> --subagent
 <type> --text <its text>` first, or the caller passes `subagent` to `speak` / `brain-speak say --subagent`. In
 OpenCode a subagent runs in a child session, named from that session's agent.

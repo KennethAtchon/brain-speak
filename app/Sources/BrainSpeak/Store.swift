@@ -139,7 +139,11 @@ final class Store: ObservableObject {
 
     func showInFinder(_ item: Utterance) { NSWorkspace.shared.activateFileViewerSelecting([item.wav]) }
 
+    /// Mutes or unmutes a tab, and with it the subagents and runs working for it.
     func setQuiet(_ tab: Tab, _ quiet: Bool) {
+        for helper in tab.helpers where FileManager.default.fileExists(atPath: helper.file.path) {
+            Files.write(Files.read(helper.file).merging(["quiet": quiet]) { $1 }, helper.file)
+        }
         for member in tab.members {
             var state = Files.read(member.file).merging(member.state.filter { ["session_id", "pid", "tty", "agent", "cwd", "title"].contains($0.key) }) { old, _ in old }
             state["quiet"] = quiet

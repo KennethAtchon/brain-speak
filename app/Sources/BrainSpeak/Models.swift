@@ -84,6 +84,11 @@ struct Session: Identifiable {
     func voice(_ engine: String) -> String? { chosenVoice(engine) ?? (state[engine == "qwen" ? "qwen_auto_voice" : "auto_voice"] as? String)?.nonEmpty }
     var activeAt: Double { max(spokeAt, state["seen_at"] as? Double ?? 0) }
     var busy: Bool { (state["status"] as? String) == "busy" }
+    /// The tab a helper works for, and for a run another agent started (a headless `claude -p`), that agent's process. A
+    /// helper is a subagent with a conversation of its own (Gemini, Codex, OpenCode) or such a run: never a tab itself.
+    var parent: String? { (state["parent_session"] as? String)?.nonEmpty }
+    var parentPid: Int32 { Int32(state["parent_pid"] as? Int ?? 0) }
+    var isHelper: Bool { parent != nil || parentPid > 0 }
     var title: String {
         let own = (state["title"] as? String)?.nonEmpty ?? (state["name"] as? String)?.nonEmpty
         if let own { return folder.isEmpty ? own : "\(folder) · \(own)" }
@@ -96,7 +101,14 @@ struct Tab: Identifiable {
     let id: String
     let session: Session
     let members: [Session]
-    var memberIds: Set<String> { Set(members.map(\.id)) }
+    /// The tab's subagents and the runs it started. They have no row, switch or voice of their own: the tab's mute is
+    /// theirs, the tab reads Working while they work, and what they said (when allowed to) is the tab's.
+    var helpers: [Session] = []
+    var helpersWorking = 0
+    var memberIds: Set<String> { Set((members + helpers).map(\.id)) }
+    var busy: Bool { session.busy || helpersWorking > 0 }
+    /// "3 subagents" while they work, for a quiet word in the tab's second line; nil otherwise.
+    var helpersNote: String? { helpersWorking == 0 ? nil : "\(helpersWorking) subagent\(helpersWorking == 1 ? "" : "s")" }
 }
 
 extension String { var nonEmpty: String? { isEmpty ? nil : self } }

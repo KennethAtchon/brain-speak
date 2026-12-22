@@ -202,6 +202,73 @@ class SpeechRules(unittest.TestCase):
         state.set_quiet("main", False)
         self.assertEqual(speech.speak("The main answer", "main")["status"], "completed", "the tab itself speaks as before")
 
+    def test_a_subagent_with_its_own_conversation_belongs_to_the_tab_that_spawned_it(self):
+        """Ken 2026-12-21: "subagents like for gemini are shown as actual agents u can disable on the screen". Antigravity
+        runs a subagent as a conversation of its own, with its own hooks, so four auditors were four more tabs."""
+        home, sqlite = Path(self.home.name), __import__("sqlite3")
+        with sqlite.connect(home / "index.db") as db:
+            db.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, agent_name TEXT, parent_conversation_id TEXT)")
+            db.executemany("INSERT INTO conversation_summaries VALUES (?, ?, '', ?, ?)",
+                           [("asked", "Review the plan", "", ""), ("auditor", "", "helium-auditor", "asked"), ("deeper", "", "research", "auditor")])
+        spawned = home / "brain/asked/.system_generated/subagents/too-new.json"
+        spawned.parent.mkdir(parents=True)
+        spawned.write_text(json.dumps({"subagentDescriptor": {"typeName": "scout"}}))
+        with sqlite.connect(home / "state_5.sqlite") as db:
+            db.execute("CREATE TABLE threads (id TEXT, agent_role TEXT, agent_nickname TEXT)")
+            db.execute("CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT)")
+            db.execute("INSERT INTO threads VALUES ('child', NULL, 'Curie')")
+            db.execute("INSERT INTO thread_spawn_edges VALUES ('thread', 'child')")
+        with sqlite.connect(home / "opencode.db") as db:
+            db.execute("CREATE TABLE session (id TEXT, parent_id TEXT, agent TEXT)")
+            db.executemany("INSERT INTO session VALUES (?, ?, ?)", [("ses_main", None, "build"), ("ses_child", "ses_main", "explore")])
+        gemini = {"pid": os.getpid(), "tty": "", "agent": "Gemini", "ide": True}
+        with mock.patch.object(state, "GEMINI_SUMMARIES", home / "index.db"), mock.patch.object(state, "GEMINI_IDE_SUMMARIES", home / "absent/x.db"), \
+                mock.patch.object(state, "CODEX_HOME", home), mock.patch.object(state, "OPENCODE_DB", home / "opencode.db"):
+            self.assertEqual(state.spawned_by("child", "Codex"), ("thread", "Curie"))
+            self.assertEqual(state.spawned_by("thread", "Codex"), (None, None))
+            self.assertEqual(state.spawned_by("ses_child", "OpenCode"), ("ses_main", "explore"))
+            self.assertEqual(state.spawned_by("ses_main", "OpenCode"), (None, None))
+            for conversation in ("asked", "auditor", "deeper", "too-new"):
+                state.remember_session(conversation, process=gemini)
+            state.update_session("older", pid=os.getpid(), agent="Gemini")  # recorded before its parent was looked up
+            with mock.patch.object(state, "spawned_by", return_value=("asked", "helium-auditor")):
+                state.update_session("asked", prompted_at=1)
+                state.prune_sessions()
+        linked = {name: (state.session(name).get("parent_session"), state.session(name).get("subagent"))
+                  for name in ("asked", "auditor", "deeper", "too-new", "older")}
+        self.assertEqual(linked, {"asked": (None, None), "auditor": ("asked", "helium-auditor"), "deeper": ("asked", "research"),
+                                  "too-new": ("asked", "scout"), "older": ("asked", "helium-auditor")})
+        state.remember_session("auditor", process=gemini)
+        self.assertEqual(state.session("auditor")["parent_session"], "asked", "kept while Antigravity's index cannot be read")
+        self.assertEqual(speech.speak("Audit done", "auditor"), {"status": "suppressed", "reason": "subagent-silent"})
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps({"session_id": "auditor"}))):
+            told = cli.cmd_register(argparse.Namespace(event="session", remind=True))
+        self.assertIn("do not call the `speak` tool", told["hookSpecificOutput"]["additionalContext"])
+        state.set_subagents_speak("auditor", True)
+        speech.speak("Audit done", "auditor")
+        self.assertEqual((history.items()[0]["session_id"], history.items()[0]["subagent"]), ("asked", "helium-auditor"))
+        state.set_quiet("asked", True)
+        self.assertEqual(speech.speak("Audit again", "auditor"), {"status": "suppressed", "reason": "quiet-session"})
+
+    def test_a_run_started_from_an_app_with_many_conversations_belongs_to_the_one_that_started_it(self):
+        for name, folder in (("asked", 1), ("later", 2)):
+            state.update_session(name, pid=100, agent="Gemini", seen_at=folder)
+        with mock.patch.object(state.subprocess, "run", return_value=mock.Mock(stdout="/Applications/Antigravity.app/x/language_server\n")), \
+                mock.patch.dict(os.environ, {"ANTIGRAVITY_ROOT_CONVERSATION_ID": "asked"}):
+            state.remember_session("worker", prompt="build it", process={"pid": 300, "tty": "", "agent": "Claude", "parent_pid": 100})
+        self.assertEqual(state.session("worker")["parent_session"], "asked", "not the conversation seen last")
+        self.assertEqual(state.floor_holders(), set(), "its agent prompted it, so no tab waits for its answer")
+
+    def test_helpers_take_no_closed_tabs_place(self):
+        now = time.time()
+        for index in range(state.CLOSED_KEEP + 3):
+            state.update_session(f"run-{index}", pid=DEAD_PID, seen_at=now - 60, parent_session="tab")
+        state.update_session("old-run", pid=DEAD_PID, seen_at=now - 2 * 3600, parent_pid=DEAD_PID)
+        state.update_session("closed-tab", pid=DEAD_PID, seen_at=now - 3000)
+        state.prune_sessions()
+        self.assertEqual(state.session("closed-tab")["session_id"], "closed-tab")
+        self.assertEqual(state.session("old-run"), {})
+
     def test_the_say_command_passes_the_subagent_on(self):
         with mock.patch.object(speech, "speak", return_value={"status": "completed"}) as speak, \
                 mock.patch.object(cli, "background", return_value={"status": "started"}) as background, \

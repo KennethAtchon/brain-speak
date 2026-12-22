@@ -133,6 +133,8 @@ def cmd_register(args: argparse.Namespace) -> dict:
     quiet = bool(state.session(session_id).get("quiet"))
     if state.is_off():
         note = "Brain Speak is turned off; do not call the `speak` tool."
+    elif state.speech_status(session_id)[1] == "subagent-silent":
+        note = "You are working for another agent, so Brain Speak is off for you: reply in text only and do not call the `speak` tool."
     else:
         note = (f"Brain Speak: call the `speak` tool with a short spoken version of meaningful replies and progress "
                 f"(session_id {session_id}). Do not retry busy or duplicate suppression."

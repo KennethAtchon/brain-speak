@@ -40,7 +40,7 @@ struct AgentRow: View {
     var chip: (String, Theme.Chip) {
         if speaking { return ("Speaking", Theme.speaking) }
         if tab.session.quiet { return ("Muted", Theme.muted) }
-        if tab.session.busy { return ("Working", Theme.working) }
+        if tab.busy { return ("Working", Theme.working) }
         return ("Idle", Theme.idle)
     }
 
@@ -48,7 +48,7 @@ struct AgentRow: View {
         let spoke = tab.session.spokeAt > 0 ? "spoke \(ago(tab.session.spokeAt, now: store.now))" : "has not spoken"
         let voice = tab.session.voice(store.engine).map { "voice \(store.label($0))" } ?? ""
         let place = tab.session.host.map { "in \($0.name)" } ?? ""  // first, so a long path never hides where the tab is
-        return [place, tab.session.path, spoke, voice].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [place, tab.helpersNote ?? "", tab.session.path, spoke, voice].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     var body: some View {

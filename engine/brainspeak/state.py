@@ -2,8 +2,10 @@
 
 Layout (default ~/Library/Application Support/Brain Speak/voice, override with BRAIN_SPEAK_HOME):
   sessions/<sha256(id)>.json  one agent session: tab (pid, tty), agent, folder, title, quiet, when last prompted; for a
-                              run another agent started, that agent's pid and session (parent_pid, parent_session);
-                              subagents_speak when the user turned on speech for the tab's subagents and helper runs
+                              helper (a subagent with a conversation of its own, or a run another agent started), the
+                              tab it works for (parent_session), its agent type (subagent) and, for a run, the pid of
+                              the agent that started it (parent_pid): the app folds it into that tab, never a tab itself;
+                              subagents_speak when the user turned on speech for the tab's helpers
   control.json                the pause of one utterance ({paused, id}), written by the app
   settings.json               engine (kokoro|qwen), voice, qwen_voice, qwen_style, speed, announce, hold_for_mic (the app)
   voices.json                 each engine's voices in the local models and which engines are installed, for the app
@@ -18,6 +20,7 @@ Layout (default ~/Library/Application Support/Brain Speak/voice, override with B
 """
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import os
@@ -25,6 +28,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -59,6 +63,11 @@ SESSION_FLAGS = {"--resume", "--continue", "--print", "--session-id", "--fork-se
 TITLE_TAIL_BYTES = 2_000_000  # Claude appends its tab title ("ai-title") to the transcript; read only the tail
 GEMINI_SUMMARIES = Path.home() / ".gemini/antigravity-cli/conversation_summaries.db"  # agy's conversation titles
 GEMINI_IDE_SUMMARIES = Path.home() / ".gemini/antigravity/conversation_summaries.db"  # the Antigravity IDE's
+CODEX_HOME = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")  # state_<n>.sqlite: threads and who spawned them
+OPENCODE_DB = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "opencode/opencode.db"
+# An agent that runs many conversations in one process tells the commands it runs which conversation they are for.
+CONVERSATION_ENV = {"agy": "ANTIGRAVITY_ROOT_CONVERSATION_ID", "language_server": "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+                    "codex": "CODEX_THREAD_ID"}
 
 
 def home() -> Path:
@@ -191,38 +200,97 @@ def transcript_title(transcript: str | None) -> str | None:
     return None
 
 
-def gemini_conversation(conversation_id: str) -> dict:
-    """What Antigravity's own index knows about a Gemini conversation: its title (named after the first exchange) and its
-    workspace folder, from the CLI's index or the IDE's. The IDE sends its hooks no folder, so this is the only place to
-    learn it. While Antigravity holds an index, read-only can fail to open it or miss rows, so it is also read as the file
-    stands (immutable)."""
-    for path in (GEMINI_SUMMARIES, GEMINI_IDE_SUMMARIES):
-        row = None
-        for mode in ("mode=ro", "immutable=1") if path.exists() else ():
-            try:
-                with sqlite3.connect(f"file:{path}?{mode}", uri=True, timeout=0.5) as db:
-                    db.row_factory = sqlite3.Row
-                    row = db.execute("SELECT * FROM conversation_summaries WHERE conversation_id = ?", (conversation_id,)).fetchone()
-            except sqlite3.Error:
-                continue
-            if row is not None:
-                break
-        if row is None:
-            continue
-        found = {"title": row["title"] or None}
+def first_row(path: Path, query: str, key: str) -> dict:
+    """One row of another tool's own database, {} when it has none. While that tool holds the file, read-only can fail to
+    open it or miss rows, so it is also read as the file stands (immutable)."""
+    for mode in ("mode=ro", "immutable=1") if path.exists() else ():
         try:
-            uris = json.loads(row["workspace_uris"] or "[]") if "workspace_uris" in row.keys() else []
+            with closing(sqlite3.connect(f"file:{path}?{mode}", uri=True, timeout=0.5)) as db:
+                db.row_factory = sqlite3.Row
+                row = db.execute(query, (key,)).fetchone()
+        except sqlite3.Error:
+            continue
+        if row is not None:
+            return dict(row)
+    return {}
+
+
+def gemini_conversation(conversation_id: str) -> dict:
+    """What Antigravity's own index knows about a Gemini conversation: its title (named after the first exchange), its
+    workspace folder and, for a subagent (which is a conversation of its own), the conversation that spawned it and its
+    agent type, from the CLI's index or the IDE's. The IDE sends its hooks no folder, so this is the only place to learn
+    it. A subagent's own hooks can run before the index has it; the file its parent keeps for it is there from the start."""
+    for path in (GEMINI_SUMMARIES, GEMINI_IDE_SUMMARIES):
+        row = first_row(path, "SELECT * FROM conversation_summaries WHERE conversation_id = ?", conversation_id)
+        parent, subagent = row.get("parent_conversation_id"), row.get("agent_name")
+        if not parent:
+            spawned = next(path.parent.glob(f"brain/*/.system_generated/subagents/{glob.escape(conversation_id)}.json"), None)
+            if spawned:
+                parent = spawned.parents[2].name
+                subagent = (read_state(spawned).get("subagentDescriptor") or {}).get("typeName")
+        if not row and not parent:
+            continue
+        found = {"title": row.get("title") or None}
+        try:
+            uris = json.loads(row.get("workspace_uris") or "[]")
         except ValueError:
             uris = []
         folder = next((unquote(uri[len("file://"):]) for uri in uris if isinstance(uri, str) and uri.startswith("file://")), None)
         if folder and folder != str(Path.home()):  # a conversation outside a project is filed under the home folder
             found["cwd"] = folder
-        return found
+        return found | ({"parent": parent, "subagent": subagent or None} if parent else {})
     return {}
 
 
 def gemini_title(conversation_id: str) -> str | None:
     return gemini_conversation(conversation_id).get("title")
+
+
+def spawned_by(session_id: str, agent: str | None) -> tuple[str | None, str | None]:
+    """For a subagent that is a conversation of its own, the conversation that spawned it and its agent type, as its tool
+    records them: Gemini, Codex and OpenCode. (None, None) for a conversation the user started, and for Claude Code,
+    whose subagents run inside their parent's session."""
+    if agent == "Gemini":
+        known = gemini_conversation(session_id)
+        return known.get("parent"), known.get("subagent")
+    if agent == "Codex":
+        newest = max(CODEX_HOME.glob("state_*.sqlite"), key=lambda path: path.stat().st_mtime, default=None)
+        query = ("SELECT edge.parent_thread_id AS parent, thread.agent_role, thread.agent_nickname FROM thread_spawn_edges edge "
+                 "LEFT JOIN threads thread ON thread.id = edge.child_thread_id WHERE edge.child_thread_id = ?")
+        row = first_row(newest, query, session_id) if newest else {}
+        return row.get("parent"), row.get("agent_role") or row.get("agent_nickname")
+    if agent == "OpenCode":
+        row = first_row(OPENCODE_DB, "SELECT parent_id AS parent, agent FROM session WHERE id = ?", session_id)
+        return row.get("parent"), row.get("agent") if row.get("parent") else None
+    return None, None
+
+
+def launched_by(parent_pid: int, besides: str) -> str | None:
+    """The session of the agent that started this run: the conversation that agent named in the run's environment, when
+    it runs many in one process, else the one session its process runs."""
+    try:
+        name = Path(subprocess.run(["ps", "-o", "comm=", "-p", str(parent_pid)], capture_output=True, text=True, timeout=2).stdout.strip()).name
+    except (OSError, subprocess.SubprocessError):
+        name = ""
+    named = os.environ.get(CONVERSATION_ENV.get(name, "")) or None
+    return named if named and named != besides else session_in(parent_pid, besides=besides)
+
+
+def top_session(session_id: str, agent: str | None) -> str:
+    """The tab at the top of a chain of helpers (a subagent's subagent, or a run a subagent started)."""
+    for _ in range(8):
+        entry = session(session_id)
+        agent = entry.get("agent") or agent
+        above = entry.get("parent_session") or spawned_by(session_id, agent)[0]
+        if not above or above == session_id:
+            break
+        session_id = above
+    return session_id
+
+
+def is_helper(entry: dict) -> bool:
+    """Whether a session works for another one: a subagent with its own conversation, or a run another agent started."""
+    return bool(entry.get("parent_session") or entry.get("parent_pid"))
 
 
 def remember_session(session_id: str, *, cwd: str | None = None, transcript: str | None = None,
@@ -234,9 +302,15 @@ def remember_session(session_id: str, *, cwd: str | None = None, transcript: str
     update: dict = {"session_id": session_id, "seen_at": time.time(), **process}
     if process.get("pid"):
         update["launch_env"] = launch_env()
-        # A run another agent started is that agent's helper, so it follows the session that agent runs (speech_status).
+        # A subagent, or a run another agent started, is a helper: it belongs to the tab it works for (speech_status, and
+        # the app's SessionScan, which folds it into that tab).
         parent_pid = process.get("parent_pid")
-        update |= {"parent_pid": parent_pid, "parent_session": session_in(parent_pid, besides=session_id) if parent_pid else None}
+        parent, subagent = spawned_by(session_id, process.get("agent"))
+        parent = parent or (launched_by(parent_pid, besides=session_id) if parent_pid else None)
+        if not parent and state.get("pid") == process["pid"]:  # still what it was, should its tool's database not open now
+            parent, subagent = state.get("parent_session"), state.get("subagent")
+        update |= {"parent_pid": parent_pid, "parent_session": top_session(parent, process.get("agent")) if parent else None,
+                   "subagent": subagent if parent else None}
     if cwd or ("cwd" not in state and not process.get("ide")):  # a conversation outside a project has no folder
         update["cwd"] = cwd or os.getcwd()
     if transcript:
@@ -328,28 +402,32 @@ def speech_status(session_id: str | None, subagent: bool = False) -> tuple[bool,
     """Whether this session may speak now. Asked before an update is made and again while it waits and plays, so turning
     Brain Speak off or muting the tab also ends what is playing or waiting.
 
-    A subagent, and a run another agent started (a headless `claude -p` or `codex exec`, such as a reviewer a studio
-    script runs), is a helper of its parent's tab: muting that tab mutes it, and it stays silent unless the user turned
-    helpers' speech on for the tab (Ken 2026-12-16: "suppress/prevent SUBAGENTS from using brain speak unless the user
-    asked for it, and also make subagents match the main agent"; muted reviewer runs kept talking)."""
+    A subagent (inside its parent's session, or a conversation of its own as in Gemini, Codex and OpenCode), and a run
+    another agent started (a headless `claude -p` or `codex exec`, such as a reviewer a studio script runs), is a helper
+    of its parent's tab: muting that tab mutes it, and it stays silent unless the user turned helpers' speech on for the
+    tab (Ken 2026-12-16: "suppress/prevent SUBAGENTS from using brain speak unless the user asked for it, and also make
+    subagents match the main agent"; muted reviewer runs kept talking)."""
     if is_off():
         return False, "brain-speak-off"
     entry = session(session_id)
     parent = session(entry.get("parent_session"))
     if entry.get("quiet") or parent.get("quiet"):
         return False, "quiet-session"
-    if (subagent or entry.get("parent_pid")) and not (parent or entry).get("subagents_speak"):
+    if (subagent or is_helper(entry)) and not (parent or entry).get("subagents_speak"):
         return False, "subagent-silent"
     return True, "allowed"
 
 
 def floor_holders() -> set[str]:
-    """The tabs the user is waiting on: prompted within FLOOR_SECONDS and not yet answered (a muted tab never answers)."""
+    """The tabs the user is waiting on: prompted within FLOOR_SECONDS and not yet answered (a muted tab never answers, and
+    a helper was prompted by its agent, not the user)."""
     now, holders = time.time(), set()
     for path in (home() / "sessions").glob("*.json"):
         entry = read_state(path)
         prompted = entry.get("prompted_at", 0)
-        if entry.get("session_id") and not entry.get("quiet") and now - prompted < FLOOR_SECONDS and entry.get("last_spoken_at", 0) < prompted:
+        if not entry.get("session_id") or entry.get("quiet") or is_helper(entry):
+            continue
+        if now - prompted < FLOOR_SECONDS and entry.get("last_spoken_at", 0) < prompted:
             holders.add(entry["session_id"])
     return holders
 
@@ -418,15 +496,24 @@ def age_seconds(path: Path) -> float:
 
 
 def prune_sessions() -> None:
-    """Forget closed tabs (silent ones after an hour, ones that spoke after two days, never more than
-    CLOSED_KEEP), leftover files with no session id, and expired duplicate digests."""
+    """Forget closed tabs (silent ones after an hour, ones that spoke after two days, never more than CLOSED_KEEP),
+    helpers an hour after their process ended (they take no closed tab's place), leftover files with no session id, and
+    expired duplicate digests. An open session never prompted that turns out to be a subagent is linked to its tab."""
     live, closed = live_claude_sessions(), []
     for path in (home() / "sessions").glob("*.json"):
         entry = read_state(path)
         if not entry.get("session_id"):
             if age_seconds(path) > ORPHAN_KEEP_SECONDS:
                 path.unlink(missing_ok=True)
-        elif entry["session_id"] not in live and not pid_alive(entry.get("pid")):
+        elif entry["session_id"] in live or pid_alive(entry.get("pid")):
+            if not entry.get("prompted_at") and not is_helper(entry):
+                parent, subagent = spawned_by(entry["session_id"], entry.get("agent"))
+                if parent:
+                    update_session(entry["session_id"], parent_session=top_session(parent, entry.get("agent")), subagent=subagent)
+        elif is_helper(entry):
+            if time.time() - entry.get("seen_at", 0) > SILENT_CLOSED_KEEP_SECONDS:
+                path.unlink(missing_ok=True)
+        else:
             closed.append((max(entry.get("seen_at", 0), entry.get("last_spoken_at", 0)), bool(entry.get("last_spoken_at")), path))
     closed.sort(reverse=True)
     for index, (active, spoke, path) in enumerate(closed):

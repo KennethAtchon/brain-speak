@@ -55,12 +55,12 @@ enum SelfTest {
             Session(file: URL(fileURLWithPath: "/dev/null"), state: ["session_id": id, "agent": agent, "cwd": "/tmp/it's here"].merging(extra) { $1 })
         }
         let uuid = "6f1c2a9e-0000-4000-8000-00000000c1a5"
-        expect(Terminal.resumeCommand(session("Claude", uuid, ["launch_env": ["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"], "launch_args": ["--dangerously-skip-permissions"]]))
+        expect(Terminal.resumeCommand(session("Claude", uuid, ["tty": "ttys001", "launch_env": ["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"], "launch_args": ["--dangerously-skip-permissions"]]))
                == "cd '/tmp/it'\\''s here' && CLAUDE_CODE_EXPERIMENTAL_CODE_MODE='1' claude '--dangerously-skip-permissions' --resume \(uuid)",
                "Claude resumes with its flags, in its folder")
         expect(Terminal.resumeCommand(session("Codex", uuid))?.hasSuffix("codex resume \(uuid)") == true, "Codex resumes by thread id")
         expect(Terminal.resumeCommand(session("OpenCode", "ses_abc123"))?.hasSuffix("opencode --session ses_abc123") == true, "OpenCode resumes by session id")
-        expect(Terminal.resumeCommand(session("Gemini", uuid, ["launch_args": ["--dangerously-skip-permissions"]]))?
+        expect(Terminal.resumeCommand(session("Gemini", uuid, ["tty": "ttys001", "launch_args": ["--dangerously-skip-permissions"]]))?
                    .hasSuffix("agy '--dangerously-skip-permissions' --conversation=\(uuid)") == true, "Gemini resumes by conversation id")
         expect(Terminal.resumeCommand(session("Codex", "codex-1234")) == nil, "a made-up id is not resumed")
 
@@ -81,6 +81,25 @@ enum SelfTest {
         expect(explore.source == "azelify · Claude · Explore subagent", "a subagent's update is labelled with it")
         expect(MainActor.assumeIsolated { !Conversation.canReply(explore) }, "a subagent's update does not open a voice reply")
 
+        func tab(_ session: Session) -> Tab { Tab(id: session.id, session: session, members: [session]) }
+        // Antigravity runs every conversation, subagents included, in one process
+        let open = [tab(session("Gemini", "asked", ["pid": 50])), tab(session("Gemini", "other", ["pid": 50])), tab(session("Claude", "claude", ["pid": 70]))]
+        let auditor = session("Gemini", "auditor", ["pid": 50, "parent_session": "asked"])
+        let run = session("Claude", "run", ["pid": 80, "parent_pid": 70]), nested = session("Codex", "nested", ["pid": 90, "parent_pid": 80])
+        let unknown = session("Claude", "unknown", ["pid": 81, "parent_pid": 50]), orphan = session("Gemini", "orphan", ["pid": 50, "parent_session": "closed"])
+        let helpers = [auditor, run, nested, unknown, orphan]
+        func owner(_ helper: Session) -> String? { MainActor.assumeIsolated { SessionScan.owner(of: helper, among: helpers, in: open) }.map { open[$0].id } }
+        expect(helpers.allSatisfy(\.isHelper) && !open.contains { $0.session.isHelper }, "a session with a parent is a helper, never a tab")
+        expect(owner(auditor) == "asked", "a subagent belongs to the conversation that spawned it, not its process's other one")
+        expect(owner(run) == "claude" && owner(nested) == "claude", "a headless run, and a run it starts, belong to the tab at the top")
+        expect(owner(unknown) == nil, "a run is not pinned on a guess when its starter's process has several tabs")
+        expect(owner(orphan) == nil, "a closed tab's subagent moves to no other tab")
+        var working = open[0]
+        working.helpers = [auditor]
+        working.helpersWorking = 1
+        expect(working.busy && !open[0].busy && working.helpersNote == "1 subagent" && open[0].helpersNote == nil, "a tab works while its subagents do")
+        expect(working.memberIds == ["asked", "auditor"], "what a subagent says is its tab's")
+
         failures.forEach { print("FAIL: \($0)") }
         print(failures.isEmpty ? "self-test: all rules hold" : "self-test: \(failures.count) broken")
         return failures.isEmpty ? 0 : 1
@@ -93,7 +112,8 @@ enum SelfTest {
         let (tabs, closed) = SessionScan(titles: ClaudeTitles()).scan()
         for tab in tabs {
             let place = tab.session.host.map { "\tin \($0.name)" } ?? ""
-            print("open   \(tab.session.agent)\t\(tab.session.tty.isEmpty ? "-" : tab.session.tty)\t\(tab.session.id)\t\(tab.session.title)\t(\(tab.members.count) session\(tab.members.count == 1 ? "" : "s"))\(place)")
+            print("open   \(tab.session.agent)\t\(tab.session.tty.isEmpty ? "-" : tab.session.tty)\t\(tab.session.id)\t\(tab.session.title)\t(\(tab.members.count) session\(tab.members.count == 1 ? "" : "s"))\(place)\(tab.busy ? "\tworking" : "")")
+            for helper in tab.helpers { print("  helper \(helper.agent)\t\(helper.id)\t\(helper.state["subagent"] as? String ?? "")\(SessionScan.working(helper) ? "\tworking" : "")") }
         }
         for session in closed { print("closed \(session.agent)\t\(session.tty.isEmpty ? "-" : session.tty)\t\(session.id)\t\(session.title)") }
         return 0

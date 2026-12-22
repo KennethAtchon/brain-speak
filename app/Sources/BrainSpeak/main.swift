@@ -125,7 +125,7 @@ if let index = arguments.firstIndex(of: "--snapshot-menu"), index + 1 < argument
 if let index = arguments.firstIndex(of: "--snapshot"), index + 1 < arguments.count {
     let page: Store.Page = arguments.contains("agents") ? .agents : .recent
     let layout = Layout.allCases.first { arguments.contains($0.rawValue) } ?? .classic
-    MainActor.assumeIsolated { Snapshot.render(to: URL(fileURLWithPath: arguments[index + 1]), page: page, layout: layout.rawValue) }
+    MainActor.assumeIsolated { Snapshot.render(to: URL(fileURLWithPath: arguments[index + 1]), page: page, layout: layout.rawValue, live: arguments.contains("live")) }
     exit(0)
 }
 let app = NSApplication.shared

@@ -55,8 +55,8 @@ def speak(text: str, session_id: str | None = None, *, voice: str | None = None,
     if not text:
         return {"status": "failed", "reason": "empty-text"}
     entry = state.session(session_id)
-    if entry.get("parent_pid") and not subagent:
-        subagent = subagent_label(entry.get("agent") or "helper")  # a run another agent started is that agent's helper
+    if state.is_helper(entry) and not subagent:  # named by its agent type, or a run another agent started by its tool
+        subagent = subagent_label(entry.get("subagent") or entry.get("agent") or "helper")
     allowed, reason = state.speech_status(session_id, subagent=bool(subagent))
     if not allowed:
         return {"status": "suppressed", "reason": reason}

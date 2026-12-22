@@ -3,11 +3,19 @@ import SwiftUI
 
 /// `BrainSpeak --snapshot out.png [agents] [deck|mixer|spotlight] [--theme id]` renders the popover with sample data at 2x (the Recent page,
 /// or the Agents page with the Gemini tab and the closed list open), so the layout can be checked without a live session.
+/// With `live` it draws the sessions and updates there are now instead, without opening the popover over the user's work.
 @MainActor
 enum Snapshot {
-    static func render(to url: URL, page: Store.Page, layout: String = "classic") {
+    static func render(to url: URL, page: Store.Page, layout: String = "classic", live: Bool = false) {
         let player = Player()
         let store = Store(player: player, conversation: Conversation())
+        if live {
+            store.refresh()
+            store.fixture = true  // drawn flat, and nothing is read or written from here on
+            store.page = page
+            store.layout = layout
+            return draw(PopoverView(store: store, player: player), to: url)
+        }
         store.fixture = true
         store.page = page
         store.layout = layout
@@ -30,6 +38,8 @@ enum Snapshot {
             session("eeeee", "Gemini", "azelify", "Video Editor Overhaul", busy: true, spoke: 60),
         ]
         store.tabs = sessions.map { Tab(id: $0.id, session: $0, members: [$0]) }
+        store.tabs[2].helpersWorking = 1  // idle itself, working through a subagent
+        store.tabs[4].helpersWorking = 4
         store.closed = [
             session("6f1c2a9e-0000-4000-8000-00000000c1a5", "Claude", "backend", "remove the legacy writer", spoke: 7200),
             session("019a0000-0000-7000-8000-000000000000", "Codex", "brain-speak", nil, spoke: 20000),
@@ -50,11 +60,14 @@ enum Snapshot {
         }
         store.voice = "af_heart"
         store.speed = 1.1
-        let renderer = ImageRenderer(content: PopoverView(store: store, player: player))
+        draw(PopoverView(store: store, player: player), to: url)
+    }
+
+    private static func draw(_ view: some View, to url: URL) {
+        let renderer = ImageRenderer(content: view)
         renderer.scale = 2
         guard let image = renderer.cgImage else { fputs("snapshot: render failed\n", stderr); return }
-        let rep = NSBitmapImageRep(cgImage: image)
-        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
         print("snapshot: \(image.width)x\(image.height) → \(url.path)")
     }
 
@@ -89,11 +102,7 @@ enum Snapshot {
         let sheet = HStack(alignment: .top, spacing: 18) { panel(settings); panel(qwen); panel(kokoro); panel(themes) }
             .padding(18)
             .background(Theme.background)
-        let renderer = ImageRenderer(content: sheet)
-        renderer.scale = 2
-        guard let image = renderer.cgImage else { fputs("snapshot: render failed\n", stderr); return }
-        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
-        print("snapshot: \(image.width)x\(image.height) → \(url.path)")
+        draw(sheet, to: url)
     }
 
     /// Two unheard skipped updates and seven spoken ones across the sample tabs.

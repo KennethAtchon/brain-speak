@@ -75,14 +75,14 @@ extension Store {
         let status = (tab.session.state["status"] as? String ?? "").lowercased()
         if ["wait", "input", "permission", "approval"].contains(where: status.contains) { return true }
         guard let latest = latest(tab), latest.kind == "approval" else { return false }
-        return Date().timeIntervalSince1970 - latest.createdAt < 600 && !tab.session.busy
+        return Date().timeIntervalSince1970 - latest.createdAt < 600 && !tab.busy
     }
 
     func state(_ tab: Tab) -> TabState {
         if isSpeaking(tab.memberIds) { return .speaking }
         if tab.session.quiet { return .muted }
         if needsInput(tab) { return .needsInput }
-        return tab.session.busy ? .working : .idle
+        return tab.busy ? .working : .idle
     }
 
     /// "Tab 3" for an iTerm or Terminal tab, the app's name for a session open in an app ("Cursor"), "App" for the OpenCode app.
@@ -99,10 +99,10 @@ extension Store {
         return own ?? tab.session.folder.nonEmpty ?? tab.session.agent
     }
 
-    /// The second line of a row: its folder and what it last said, or how long it has been idle.
+    /// The second line of a row: its folder, its subagents while they work, and what it last said or whether it is idle.
     func context(_ tab: Tab) -> String {
-        if let latest = latest(tab) { return [tab.session.folder, "“\(latest.text)”"].filter { !$0.isEmpty }.joined(separator: " · ") }
-        return [tab.session.folder, tab.session.busy ? "Working" : "Idle"].filter { !$0.isEmpty }.joined(separator: " · ")
+        let last = latest(tab).map { "“\($0.text)”" } ?? (tab.busy ? "Working" : "Idle")
+        return [tab.session.folder, tab.helpersNote ?? "", last].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     /// Tabs with the ones waiting on the user first, then by activity.
@@ -650,7 +650,7 @@ struct ChannelTile: View {
             } else {
                 KeyBadge(text: [tab.session.agent, store.tabLabel(tab)].filter { !$0.isEmpty }.joined(separator: " · "), tint: lit ? state.color : Theme.secondary)
             }
-            Text(store.latest(tab).map { "“\($0.text)”" } ?? (tab.session.busy ? "Working" : "Idle"))
+            Text(store.latest(tab).map { "“\($0.text)”" } ?? (tab.busy ? ["Working", tab.helpersNote].compactMap { $0 }.joined(separator: " · ") : "Idle"))
                 .font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.secondary).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Spacer(minLength: 0)
@@ -664,7 +664,7 @@ struct ChannelTile: View {
         .contextMenu {
             TabVoiceMenu(store: store, tab: tab)
         }
-        .help("Click to replay its newest update; right-click for its voice or to show the tab")
+        .help("Click to replay its newest update; right-click for its voice or to show the tab" + (tab.helpersNote.map { "\n\($0) working" } ?? ""))
     }
 }
 
@@ -771,7 +771,7 @@ struct ChipRail: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
-                .help("Talk to this tab: Reply (⌃⌥V) answers it")
+                .help("Talk to this tab: Reply (⌃⌥V) answers it" + (tab.helpersNote.map { "\n\($0) working" } ?? ""))
             }
             if tabs.count > 4 {
                 Text("+\(tabs.count - 4)").font(.system(size: 10)).foregroundStyle(Theme.secondary)
@@ -807,7 +807,7 @@ struct TimelineRow: View {
                     Text(item.heading).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
                     Text("· \(live ? "Now" : ago(item.createdAt, now: store.now))").font(.system(size: 10)).foregroundStyle(Theme.secondary)
                 }
-                Text(agentGroupName(item.agent)).font(.system(size: 9.5)).foregroundStyle(Theme.tertiary)
+                Text([agentGroupName(item.agent), item.speaker].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 9.5)).foregroundStyle(Theme.tertiary)
                 Text("“\(item.text)”").font(.system(size: 11)).foregroundStyle(Theme.text.opacity(0.9)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
                     if live {

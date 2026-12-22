@@ -21,6 +21,20 @@ enum Hosts {
     /// `codex exec` or `agy` run, such as a reviewer a studio script starts): it is not a session open in that app.
     static let agentExecutables: Set = ["claude", "codex", "opencode", "agy", "language_server"]
 
+    /// The agent process that started this one, nil for a session the user opened: the engine's agent_above (state.py).
+    /// Matched on the executable's own exact name: the Claude app's is "Claude", the Claude Code it runs is "claude".
+    static func agent(above pid: Int32) -> Int32? {
+        var current = pid
+        for _ in 0..<32 {
+            guard let up = Terminal.parent(current), up > 1 else { return nil }
+            let path = executable(up)
+            let name = URL(fileURLWithPath: path).lastPathComponent
+            if name == "language_server" ? path.contains("/Antigravity.app/") : agentExecutables.contains(name) { return up }
+            current = up
+        }
+        return nil
+    }
+
     /// The app above a live process: its nearest ancestor that is a regular app (one with a Dock icon). nil when there is
     /// none (launchd runs it), when the app is iTerm2 or Terminal, or when another agent process sits in between.
     static func app(above pid: Int32) -> HostApp? {
@@ -47,9 +61,11 @@ enum Hosts {
         return app(above: pid)
     }
 
-    private static func executableName(_ pid: Int32) -> String {
+    private static func executableName(_ pid: Int32) -> String { URL(fileURLWithPath: executable(pid)).lastPathComponent.lowercased() }
+
+    private static func executable(_ pid: Int32) -> String {
         var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return "" }
-        return URL(fileURLWithPath: String(cString: path)).lastPathComponent.lowercased()
+        return String(cString: path)
     }
 }
